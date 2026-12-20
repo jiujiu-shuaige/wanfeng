@@ -1,0 +1,369 @@
+// ===== 本地演示模式（没配 apiBase 时自动启用）=====
+// 数据存在浏览器 localStorage 里，只在这台电脑这个浏览器里有效，不会上传到任何地方。
+// 演示用管理员口令：wanfeng-admin
+(function () {
+  var KEY = 'wf_demo_db_v3';
+  var ADMIN = 'wanfeng-admin';
+  var IPH = 'demo0ip0';           // 演示里所有人算同一个身份
+  var NICK = '晚风#207';
+  var TAGS = ['闲聊', '悄悄话', '感谢', '祝福', '寻物', '点歌', '学习'];
+  var BANNED = ['代写作业', '刷单', '博彩', '赌博', '约炮', '裸聊'];
+
+  function nowIso() { return new Date().toISOString(); }
+  function isoAgo(ms) { return new Date(Date.now() - ms).toISOString(); }
+
+  function seed() {
+    return {
+      threads: [
+        { id: 1, title: '晚自习后的走廊，有人和我一样喜欢那几分钟吗', content: '灯一盏一盏灭掉，走廊一下子安静下来。白天乱糟糟的，只有那几分钟觉得一天终于慢了下来。\n\n你们有没有这种感觉？', tag: '悄悄话', nickname: '晚风#207', ip_hash: 'demo0ip0', status: 'visible', pinned: 0, featured: 1, created_at: isoAgo(5 * 3600000) },
+        { id: 2, title: '感谢上周下雨天借我伞的同学', content: '上周三晚自习后下大雨，有个同学把伞塞给我就跑了，连名字都没留。如果你看到这条，真的谢谢你！', tag: '感谢', nickname: '晚风#512', ip_hash: 'demo0ip0', status: 'visible', pinned: 0, featured: 0, created_at: isoAgo(26 * 3600000) },
+        { id: 3, title: '期末复习互助帖：一起整理易错点', content: '数学的三角函数老是记混，有没有同学有整理好的易错点？大家可以在下面互相补充，一起过期末。', tag: '学习', nickname: '晚风#104', ip_hash: 'demo0ip0', status: 'visible', pinned: 1, featured: 0, created_at: isoAgo(50 * 3600000) }
+      ],
+      replies: [
+        { id: 1, thread_id: 1, content: '有！我也是，那几分钟感觉整个人都松下来了。', nickname: '晚风#512', ip_hash: 'demo0ip0', reply_to: null, status: 'visible', created_at: isoAgo(4 * 3600000) },
+        { id: 2, thread_id: 1, content: '同感，而且走廊的灯是声控的，走两步亮一下，特别治愈。', nickname: '晚风#104', ip_hash: 'demo0ip0', reply_to: null, status: 'visible', created_at: isoAgo(3 * 3600000) },
+        { id: 3, thread_id: 1, content: '对！就是那个声控灯，啪一下亮起来的瞬间。', nickname: '晚风#207', ip_hash: 'demo0ip0', reply_to: 2, status: 'visible', created_at: isoAgo(2 * 3600000) },
+        { id: 4, thread_id: 2, content: '举手之劳，不用谢～', nickname: '晚风#330', ip_hash: 'demo0ip0', reply_to: null, status: 'visible', created_at: isoAgo(20 * 3600000) },
+        { id: 5, thread_id: 3, content: '我有整理的三角函数公式表，不过要等周末才能拍。', nickname: '晚风#207', ip_hash: 'demo0ip0', reply_to: null, status: 'visible', created_at: isoAgo(40 * 3600000) }
+      ],
+      reports: [],
+      bans: [],
+      likes: [
+        { thread_id: 1, ip_hash: 'other1', created_at: isoAgo(3600000) },
+        { thread_id: 1, ip_hash: 'other2', created_at: isoAgo(3600000) },
+        { thread_id: 2, ip_hash: 'other1', created_at: isoAgo(3600000) },
+        { thread_id: 3, ip_hash: 'other1', created_at: isoAgo(3600000) }
+      ],
+      settings: { review_mode: 'off' },
+      seq: { thread: 4, reply: 6, report: 1, ban: 1 }
+    };
+  }
+
+  function load() {
+    try {
+      var raw = localStorage.getItem(KEY);
+      if (raw) {
+        var db = JSON.parse(raw);
+        if (db && db.threads && db.replies && db.seq) return db;
+      }
+    } catch (e) {}
+    var d = seed();
+    save(d);
+    return d;
+  }
+
+  function save(db) {
+    try { localStorage.setItem(KEY, JSON.stringify(db)); } catch (e) {}
+  }
+
+  function fail(msg, status) {
+    var err = new Error(msg);
+    err.status = status || 400;
+    throw err;
+  }
+
+  function clean(s) {
+    return String(s == null ? '' : s).replace(/\r\n/g, '\n').trim();
+  }
+
+  function activeBan(db) {
+    var now = nowIso();
+    var list = db.bans.filter(function (b) { return b.ip_hash === IPH && (!b.until || b.until > now); });
+    return list.length ? list[list.length - 1] : null;
+  }
+
+  function banMessage(ban) {
+    var msg = '你已被禁言';
+    if (ban.until) {
+      var d = new Date(ban.until);
+      var p = function (n) { return n < 10 ? '0' + n : '' + n; };
+      msg += '，解禁时间：' + d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+    } else {
+      msg += '（永久）';
+    }
+    if (ban.reason) msg += '。原因：' + ban.reason;
+    return msg;
+  }
+
+  function replyCount(db, tid) {
+    return db.replies.filter(function (r) { return r.thread_id === tid && r.status === 'visible'; }).length;
+  }
+
+  function likeCount(db, tid) {
+    return db.likes.filter(function (l) { return l.thread_id === tid; }).length;
+  }
+
+  function checkAdmin(opt) {
+    if (!opt || opt.adminToken !== ADMIN) fail('管理员口令不对', 401);
+  }
+
+  async function handle(path, opt) {
+    opt = opt || {};
+    var method = (opt.method || 'GET').toUpperCase();
+    var body = opt.body || {};
+    var url = new URL('http://demo' + path);
+    var p = url.pathname.replace(/\/+$/, '');
+    var db = load();
+    var m;
+
+    // ---------- 公开 ----------
+    if (method === 'GET' && p === '/api/health') return { ok: true, name: '晚风信箱 API（演示模式）', version: 2 };
+
+    if (method === 'GET' && p === '/api/posts') {
+      var page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10) || 1);
+      var limit = Math.min(30, Math.max(1, parseInt(url.searchParams.get('limit') || '20', 10) || 20));
+      var tag = (url.searchParams.get('tag') || '').trim();
+      var q = (url.searchParams.get('q') || '').trim().toLowerCase();
+
+      var list = db.threads.filter(function (t) {
+        if (t.status !== 'visible') return false;
+        if (tag && t.tag !== tag) return false;
+        if (q && (t.title + '\n' + t.content).toLowerCase().indexOf(q) === -1) return false;
+        return true;
+      }).sort(function (a, b) {
+        if ((b.pinned || 0) !== (a.pinned || 0)) return (b.pinned || 0) - (a.pinned || 0);
+        return b.id - a.id;
+      });
+      var total = list.length;
+      var slice = list.slice((page - 1) * limit, page * limit).map(function (t) {
+        return {
+          id: t.id, title: t.title, excerpt: t.content.slice(0, 140), tag: t.tag, nickname: t.nickname,
+          pinned: t.pinned || 0, featured: t.featured || 0, created_at: t.created_at,
+          reply_count: replyCount(db, t.id), like_count: likeCount(db, t.id)
+        };
+      });
+      return { list: slice, total: total, page: page, limit: limit, hasMore: (page - 1) * limit + slice.length < total };
+    }
+
+    m = p.match(/^\/api\/posts\/(\d+)$/);
+    if (method === 'GET' && m) {
+      var id = parseInt(m[1], 10);
+      var t = db.threads.find(function (x) { return x.id === id; });
+      if (!t || t.status !== 'visible') fail('帖子不存在或已被删除', 404);
+      var thread = Object.assign({}, t);
+      delete thread.ip_hash;
+      thread.like_count = likeCount(db, id);
+      thread.liked = db.likes.some(function (l) { return l.thread_id === id && l.ip_hash === IPH; });
+      var reps = db.replies.filter(function (r) { return r.thread_id === id && r.status === 'visible'; }).map(function (r) {
+        return { id: r.id, thread_id: r.thread_id, content: r.content, nickname: r.nickname, reply_to: r.reply_to || null, created_at: r.created_at };
+      });
+      return { thread: thread, replies: reps };
+    }
+
+    if (method === 'POST' && p === '/api/posts') {
+      var ban = activeBan(db);
+      if (ban) fail(banMessage(ban), 403);
+      var title = clean(body.title);
+      var content = clean(body.content);
+      if (title.length < 2 || title.length > 60) fail('标题要 2～60 个字');
+      if (!content) fail('内容不能为空');
+      if (content.length > 2000) fail('内容最多 2000 字');
+      if (BANNED.some(function (w) { return (title + content).indexOf(w) !== -1; })) fail('内容包含不允许的词，请修改后再发');
+      var pending = db.settings.review_mode === 'on';
+      var nt = {
+        id: db.seq.thread++, title: title, content: content, tag: TAGS.indexOf(clean(body.tag)) !== -1 ? clean(body.tag) : '闲聊',
+        nickname: clean(body.nickname).slice(0, 12) || NICK, ip_hash: IPH, status: pending ? 'pending' : 'visible',
+        pinned: 0, featured: 0, created_at: nowIso()
+      };
+      db.threads.push(nt);
+      save(db);
+      return { ok: true, id: nt.id, nickname: nt.nickname, pending: pending };
+    }
+
+    m = p.match(/^\/api\/posts\/(\d+)\/replies$/);
+    if (method === 'POST' && m) {
+      var tid = parseInt(m[1], 10);
+      var ban2 = activeBan(db);
+      if (ban2) fail(banMessage(ban2), 403);
+      var tt = db.threads.find(function (x) { return x.id === tid && x.status === 'visible'; });
+      if (!tt) fail('帖子不存在或已被删除', 404);
+      var rc = clean(body.content);
+      if (!rc) fail('回复不能为空');
+      if (rc.length > 500) fail('回复最多 500 字');
+      if (BANNED.some(function (w) { return rc.indexOf(w) !== -1; })) fail('内容包含不允许的词，请修改后再发');
+      var replyTo = parseInt(body.replyTo, 10) || null;
+      if (replyTo) {
+        var target = db.replies.find(function (r) { return r.id === replyTo && r.thread_id === tid && r.status === 'visible'; });
+        if (!target) replyTo = null;
+      }
+      var pending2 = db.settings.review_mode === 'on';
+      var nr = {
+        id: db.seq.reply++, thread_id: tid, content: rc,
+        nickname: clean(body.nickname).slice(0, 12) || NICK, ip_hash: IPH, reply_to: replyTo,
+        status: pending2 ? 'pending' : 'visible', created_at: nowIso()
+      };
+      db.replies.push(nr);
+      save(db);
+      return { ok: true, id: nr.id, nickname: nr.nickname, pending: pending2 };
+    }
+
+    m = p.match(/^\/api\/posts\/(\d+)\/like$/);
+    if (method === 'POST' && m) {
+      var lid = parseInt(m[1], 10);
+      var lt = db.threads.find(function (x) { return x.id === lid && x.status === 'visible'; });
+      if (!lt) fail('帖子不存在或已被删除', 404);
+      var idx = db.likes.findIndex(function (l) { return l.thread_id === lid && l.ip_hash === IPH; });
+      var liked;
+      if (idx !== -1) { db.likes.splice(idx, 1); liked = false; }
+      else { db.likes.push({ thread_id: lid, ip_hash: IPH, created_at: nowIso() }); liked = true; }
+      save(db);
+      return { ok: true, liked: liked, like_count: likeCount(db, lid) };
+    }
+
+    if (method === 'POST' && p === '/api/reports') {
+      if (['thread', 'reply'].indexOf(clean(body.targetType)) === -1 || !parseInt(body.targetId, 10)) fail('参数不对');
+      db.reports.push({
+        id: db.seq.report++, target_type: clean(body.targetType), target_id: parseInt(body.targetId, 10),
+        reason: clean(body.reason).slice(0, 200) || '未填写原因', created_at: nowIso(), handled: 0
+      });
+      save(db);
+      return { ok: true };
+    }
+
+    // ---------- 管理 ----------
+    if (p.indexOf('/api/admin/') === 0) checkAdmin(opt);
+
+    if (method === 'GET' && p === '/api/admin/threads') {
+      return {
+        list: db.threads.slice().sort(function (a, b) { return b.id - a.id; }).map(function (t) {
+          return {
+            id: t.id, title: t.title, tag: t.tag, nickname: t.nickname, status: t.status,
+            pinned: t.pinned || 0, featured: t.featured || 0, created_at: t.created_at,
+            reply_count: replyCount(db, t.id),
+            pending_replies: db.replies.filter(function (r) { return r.thread_id === t.id && r.status === 'pending'; }).length,
+            report_count: db.reports.filter(function (r) { return r.target_type === 'thread' && r.target_id === t.id && !r.handled; }).length
+          };
+        })
+      };
+    }
+
+    m = p.match(/^\/api\/admin\/thread\/(\d+)$/);
+    if (method === 'GET' && m) {
+      var aid = parseInt(m[1], 10);
+      var at = db.threads.find(function (x) { return x.id === aid; });
+      if (!at) fail('帖子不存在', 404);
+      return {
+        thread: { id: at.id, title: at.title, content: at.content, tag: at.tag, nickname: at.nickname, status: at.status, pinned: at.pinned || 0, featured: at.featured || 0, created_at: at.created_at },
+        replies: db.replies.filter(function (r) { return r.thread_id === aid; }).map(function (r) {
+          return { id: r.id, thread_id: r.thread_id, content: r.content, nickname: r.nickname, reply_to: r.reply_to || null, status: r.status, created_at: r.created_at };
+        })
+      };
+    }
+
+    m = p.match(/^\/api\/admin\/thread\/(\d+)\/status$/);
+    if (method === 'POST' && m) {
+      var s1 = clean(body.status);
+      if (['visible', 'hidden', 'deleted'].indexOf(s1) === -1) fail('状态不对');
+      var t1 = db.threads.find(function (x) { return x.id === parseInt(m[1], 10); });
+      if (!t1) fail('帖子不存在', 404);
+      t1.status = s1; save(db);
+      return { ok: true };
+    }
+
+    m = p.match(/^\/api\/admin\/thread\/(\d+)\/flags$/);
+    if (method === 'POST' && m) {
+      var t2 = db.threads.find(function (x) { return x.id === parseInt(m[1], 10); });
+      if (!t2) fail('帖子不存在', 404);
+      if (body.pinned !== undefined) t2.pinned = Number(body.pinned) ? 1 : 0;
+      if (body.featured !== undefined) t2.featured = Number(body.featured) ? 1 : 0;
+      save(db);
+      return { ok: true };
+    }
+
+    m = p.match(/^\/api\/admin\/reply\/(\d+)\/status$/);
+    if (method === 'POST' && m) {
+      var s2 = clean(body.status);
+      if (['visible', 'hidden', 'deleted'].indexOf(s2) === -1) fail('状态不对');
+      var r2 = db.replies.find(function (x) { return x.id === parseInt(m[1], 10); });
+      if (!r2) fail('回复不存在', 404);
+      r2.status = s2; save(db);
+      return { ok: true };
+    }
+
+    if (method === 'GET' && p === '/api/admin/reports') {
+      return {
+        list: db.reports.slice().sort(function (a, b) { return (a.handled - b.handled) || (b.id - a.id); }).map(function (r) {
+          var snap = '';
+          if (r.target_type === 'thread') {
+            var rt = db.threads.find(function (x) { return x.id === r.target_id; });
+            snap = rt ? rt.title + ' ｜ ' + rt.content.slice(0, 80) : '';
+          } else {
+            var rr = db.replies.find(function (x) { return x.id === r.target_id; });
+            snap = rr ? rr.content.slice(0, 100) : '';
+          }
+          return { id: r.id, target_type: r.target_type, target_id: r.target_id, reason: r.reason, created_at: r.created_at, handled: r.handled, snapshot: snap };
+        })
+      };
+    }
+
+    m = p.match(/^\/api\/admin\/report\/(\d+)\/handled$/);
+    if (method === 'POST' && m) {
+      var rp = db.reports.find(function (x) { return x.id === parseInt(m[1], 10); });
+      if (rp) rp.handled = 1;
+      save(db);
+      return { ok: true };
+    }
+
+    if (method === 'GET' && p === '/api/admin/settings') {
+      return { review_mode: db.settings.review_mode === 'on' ? 'on' : 'off' };
+    }
+    if (method === 'POST' && p === '/api/admin/settings') {
+      if (['on', 'off'].indexOf(clean(body.review_mode)) === -1) fail('参数不对');
+      db.settings.review_mode = clean(body.review_mode);
+      save(db);
+      return { ok: true, review_mode: db.settings.review_mode };
+    }
+
+    if (method === 'POST' && p === '/api/admin/ban') {
+      var tt2 = clean(body.targetType);
+      var id2 = parseInt(body.targetId, 10);
+      var iph = null;
+      if (tt2 === 'thread') {
+        var bt = db.threads.find(function (x) { return x.id === id2; });
+        if (!bt) fail('找不到这条内容', 404);
+        iph = bt.ip_hash;
+      } else if (tt2 === 'reply') {
+        var br = db.replies.find(function (x) { return x.id === id2; });
+        if (!br) fail('找不到这条内容', 404);
+        iph = br.ip_hash;
+      } else fail('参数不对');
+      if (!iph) fail('找不到该用户的记录');
+      var days = parseInt(body.days, 10);
+      var until = days > 0 ? new Date(Date.now() + days * 86400000).toISOString() : null;
+      db.bans.push({ id: db.seq.ban++, ip_hash: iph, until: until, reason: clean(body.reason).slice(0, 100), created_at: nowIso() });
+      save(db);
+      return { ok: true, until: until };
+    }
+
+    if (method === 'GET' && p === '/api/admin/bans') {
+      return {
+        list: db.bans.slice().reverse().map(function (b) {
+          return { id: b.id, ip_short: b.ip_hash.slice(0, 8), until: b.until, reason: b.reason, created_at: b.created_at };
+        })
+      };
+    }
+    m = p.match(/^\/api\/admin\/ban\/(\d+)\/remove$/);
+    if (method === 'POST' && m) {
+      var bi = db.bans.findIndex(function (x) { return x.id === parseInt(m[1], 10); });
+      if (bi !== -1) db.bans.splice(bi, 1);
+      save(db);
+      return { ok: true };
+    }
+
+    if (method === 'GET' && p === '/api/admin/export') {
+      return {
+        exportedAt: nowIso(), mode: 'demo',
+        threads: db.threads, replies: db.replies, reports: db.reports,
+        bans: db.bans, likes: db.likes, settings: db.settings
+      };
+    }
+
+    fail('接口不存在', 404);
+  }
+
+  window.WF_DEMO = {
+    handle: handle,
+    adminToken: ADMIN,
+    reset: function () { try { localStorage.removeItem(KEY); } catch (e) {} }
+  };
+})();

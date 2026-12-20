@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>帖子 · 晚风信箱</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="topbar">
+    <div class="inner">
+      <a class="brand" href="index.html">
+        <div class="moon"></div>
+        <div>
+          <h1 data-site-name>晚风信箱</h1>
+          <div class="sub" data-site-slogan>校园贴吧 · 匿名发帖 · 自由回复</div>
+        </div>
+      </a>
+      <nav class="nav">
+        <a href="index.html">首页</a>
+        <a href="admin.html">管理</a>
+      </nav>
+    </div>
+  </div>
+
+  <div class="wrap">
+    <div class="crumb"><a href="index.html">← 返回首页</a></div>
+    <div class="demo-banner" id="demoBanner" hidden>🧪 <b>演示模式</b>：数据只存在这个浏览器里，不会上传。</div>
+
+    <div id="content"><div class="loading">加载中…</div></div>
+  </div>
+
+  <script src="config.js"></script>
+  <script src="demo.js"></script>
+  <script src="api.js"></script>
+  <script>
+    (function () {
+      WF.applySite();
+      if (WF.isDemo()) document.getElementById('demoBanner').hidden = false;
+
+      var id = WF.param('id');
+      var contentEl = document.getElementById('content');
+      var replyTo = null;
+      var quoteInfo = '';
+      var pendingMsg = '';
+
+      if (!/^\d+$/.test(id)) {
+        contentEl.innerHTML = '<div class="empty">帖子不存在</div>';
+        return;
+      }
+
+      function report(targetType, targetId) {
+        var reason = prompt('举报原因（比如：辱骂、造谣、泄露隐私）：');
+        if (reason === null) return;
+        WF.api('/api/reports', { method: 'POST', body: { targetType: targetType, targetId: targetId, reason: reason.trim() } })
+          .then(function () { alert('已收到举报，站长会尽快处理，谢谢你的守护。'); })
+          .catch(function (e) { alert(e.message); });
+      }
+
+      function render(data) {
+        var t = data.thread;
+        var replies = data.replies || [];
+        document.title = t.title + ' · ' + (window.CONFIG.siteName || '晚风信箱');
+
+        var badges = '';
+        if (t.pinned) badges += '<span class="badge-pin">置顶</span>';
+        if (t.featured) badges += '<span class="badge-feature">精华</span>';
+
+        var html = '' +
+          '<article class="post">' +
+            '<div class="meta">' +
+              '<span class="tag-pill">' + WF.esc(t.tag) + '</span>' +
+              '<span>楼主：' + WF.esc(t.nickname) + '</span>' +
+              '<span>' + WF.esc(WF.fmtTime(t.created_at)) + '</span>' +
+            '</div>' +
+            '<h2>' + badges + WF.esc(t.title) + '</h2>' +
+            '<div class="body">' + WF.esc(t.content) + '</div>' +
+            '<div class="actions">' +
+              '<button class="btn small like-btn' + (t.liked ? ' liked' : '') + '" id="likeBtn">' + (t.liked ? '❤️ 已赞 ' : '👍 赞 ') + '<span id="likeCount">' + (t.like_count || 0) + '</span></button>' +
+              '<button class="link-btn" id="reportThread">举报</button>' +
+            '</div>' +
+          '</article>' +
+          '<div class="reply-head">' +
+            '<h3>全部回复 <span class="count">（' + replies.length + '）</span></h3>' +
+          '</div>' +
+          '<div class="replies" id="replies"></div>' +
+          '<div class="reply-form">' +
+            '<h4>✍️ 写回复</h4>' +
+            '<div class="quote-chip" id="quoteChip" hidden>正在回复 <b id="quoteWho"></b> <button class="link-btn" id="quoteCancel">取消</button></div>' +
+            '<label for="rNick">昵称 <span class="opt">（选填，最多 12 字）</span></label>' +
+            '<input type="text" id="rNick" maxlength="12" placeholder="不填就是匿名" value="' + WF.esc(WF.getNickname()) + '">' +
+            '<label for="rContent">回复内容</label>' +
+            '<textarea id="rContent" rows="3" maxlength="500" placeholder="友善一点，楼下的同学也在看～"></textarea>' +
+            '<div class="form-foot">' +
+              '<span class="counter" id="rCounter">0 / 500</span>' +
+              '<button class="btn primary" id="rSubmit">发表回复</button>' +
+            '</div>' +
+            '<div class="form-msg" id="rMsg"></div>' +
+          '</div>';
+
+        contentEl.innerHTML = html;
+
+        // 楼层索引：id → {floor, nickname}
+        var map = {};
+        replies.forEach(function (r, idx) { map[r.id] = { floor: idx + 1, nickname: r.nickname }; });
+
+        var repliesEl = document.getElementById('replies');
+        if (!replies.length) {
+          repliesEl.innerHTML = '<div class="empty" style="padding:22px 0">还没有人回复，来抢沙发～</div>';
+        } else {
+          replies.forEach(function (r, idx) {
+            var div = document.createElement('div');
+            div.className = 'reply';
+            var quote = '';
+            if (r.reply_to) {
+              var target = map[r.reply_to];
+              quote = target
+                ? '<div class="r-quote">回复 <b>#' + target.floor + ' ' + WF.esc(target.nickname) + '</b></div>'
+                : '<div class="r-quote">回复某条已删除的回复</div>';
+            }
+            div.innerHTML =
+              '<div class="r-meta">' +
+                '<span class="floor">#' + (idx + 1) + '</span>' +
+                '<span>' + WF.esc(r.nickname) + '</span>' +
+                '<span>' + WF.esc(WF.fmtTime(r.created_at)) + '</span>' +
+              '</div>' +
+              quote +
+              '<div class="r-text">' + WF.esc(r.content) + '</div>' +
+              '<div class="r-actions">' +
+                '<button class="link-btn" data-quote="' + r.id + '">回复</button>' +
+                '<button class="link-btn danger" data-report="' + r.id + '">举报</button>' +
+              '</div>';
+            repliesEl.appendChild(div);
+          });
+          repliesEl.querySelectorAll('[data-report]').forEach(function (b) {
+            b.addEventListener('click', function () { report('reply', parseInt(b.getAttribute('data-report'), 10)); });
+          });
+          repliesEl.querySelectorAll('[data-quote]').forEach(function (b) {
+            b.addEventListener('click', function () {
+              var rid = parseInt(b.getAttribute('data-quote'), 10);
+              var target = map[rid];
+              if (!target) return;
+              replyTo = rid;
+              quoteInfo = '#' + target.floor + ' ' + target.nickname;
+              document.getElementById('quoteChip').hidden = false;
+              document.getElementById('quoteWho').textContent = quoteInfo;
+              document.getElementById('rContent').focus();
+              document.getElementById('rContent').scrollIntoView({ behavior: 'smooth', block: 'center' });
+            });
+          });
+        }
+
+        // 点赞
+        document.getElementById('likeBtn').addEventListener('click', async function () {
+          try {
+            var res = await WF.api('/api/posts/' + id + '/like', { method: 'POST' });
+            var btn = document.getElementById('likeBtn');
+            document.getElementById('likeCount').textContent = res.like_count;
+            btn.classList.toggle('liked', !!res.liked);
+            btn.innerHTML = (res.liked ? '❤️ 已赞 ' : '👍 赞 ') + '<span id="likeCount">' + res.like_count + '</span>';
+          } catch (e) { alert(e.message); }
+        });
+
+        document.getElementById('reportThread').addEventListener('click', function () { report('thread', t.id); });
+
+        // 回复框
+        var rContent = document.getElementById('rContent');
+        var rCounter = document.getElementById('rCounter');
+        var rMsg = document.getElementById('rMsg');
+        var rSubmit = document.getElementById('rSubmit');
+        var rNick = document.getElementById('rNick');
+
+        function resetQuote() {
+          replyTo = null;
+          quoteInfo = '';
+          document.getElementById('quoteChip').hidden = true;
+        }
+        document.getElementById('quoteCancel').addEventListener('click', resetQuote);
+        if (replyTo) {
+          document.getElementById('quoteChip').hidden = false;
+          document.getElementById('quoteWho').textContent = quoteInfo;
+        }
+        if (pendingMsg) {
+          rMsg.textContent = pendingMsg;
+          rMsg.className = 'form-msg ok';
+          pendingMsg = '';
+        }
+
+        rContent.addEventListener('input', function () {
+          rCounter.textContent = rContent.value.length + ' / 500';
+        });
+
+        rSubmit.addEventListener('click', async function () {
+          rMsg.textContent = '';
+          rMsg.className = 'form-msg';
+          var txt = rContent.value.trim();
+          if (!txt) { rMsg.textContent = '回复不能为空'; rMsg.className = 'form-msg err'; return; }
+          rSubmit.disabled = true;
+          rSubmit.textContent = '发送中…';
+          try {
+            var res = await WF.api('/api/posts/' + id + '/replies', {
+              method: 'POST',
+              body: { content: txt, nickname: rNick.value.trim(), replyTo: replyTo }
+            });
+            WF.setNickname(rNick.value.trim());
+            if (res.pending) pendingMsg = '回复已提交，站长审核通过后才会显示。';
+            resetQuote();
+            await load();
+          } catch (e) {
+            rMsg.textContent = e.message;
+            rMsg.className = 'form-msg err';
+            rSubmit.disabled = false;
+            rSubmit.textContent = '发表回复';
+          }
+        });
+      }
+
+      async function load() {
+        try {
+          var data = await WF.api('/api/posts/' + id);
+          render(data);
+        } catch (e) {
+          contentEl.innerHTML = '<div class="empty">' + WF.esc(e.message) + '<br><br><a class="btn" href="index.html">返回首页</a></div>';
+        }
+      }
+
+      load();
+    })();
+  </script>
+</body>
+</html>

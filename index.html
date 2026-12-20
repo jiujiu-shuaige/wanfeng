@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>晚风信箱</title>
+  <meta name="description" content="校园贴吧 · 匿名发帖 · 自由回复">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="topbar">
+    <div class="inner">
+      <a class="brand" href="index.html">
+        <div class="moon"></div>
+        <div>
+          <h1 data-site-name>晚风信箱</h1>
+          <div class="sub" data-site-slogan>校园贴吧 · 匿名发帖 · 自由回复</div>
+        </div>
+      </a>
+      <nav class="nav">
+        <a href="index.html" class="on">首页</a>
+        <a href="admin.html">管理</a>
+      </nav>
+    </div>
+  </div>
+
+  <div class="wrap">
+    <div class="notice" data-site-notice hidden></div>
+    <div class="demo-banner" id="demoBanner" hidden>🧪 <b>演示模式</b>：数据只存在这个浏览器里，不会上传。部署到 Cloudflare 并填好 <code>apiBase</code> 后会自动切换成线上版。</div>
+
+    <div class="search-row">
+      <input type="text" id="q" maxlength="40" placeholder="搜索帖子标题或内容…">
+      <button class="btn" id="searchBtn">搜索</button>
+    </div>
+
+    <div class="toolbar">
+      <div class="chips" id="chips"></div>
+      <button class="btn primary" id="openCompose">✏️ 发帖</button>
+    </div>
+
+    <div class="thread-list" id="list"></div>
+    <div class="loading" id="loading" hidden>加载中…</div>
+    <div class="more-wrap"><button class="btn" id="moreBtn" hidden>加载更多</button></div>
+
+    <footer>
+      <div>投稿经人工巡查审核，不代表本站立场 · 请文明发言，保护他人隐私</div>
+      <div>© <span id="year"></span> <span data-site-name>晚风信箱</span></div>
+    </footer>
+  </div>
+
+  <!-- 发帖弹窗 -->
+  <div class="modal-mask" id="composeMask">
+    <div class="modal">
+      <button class="close" id="closeCompose" aria-label="关闭">×</button>
+      <h3>✏️ 发新帖</h3>
+      <p class="hint">匿名发帖，昵称不填会给你分配一个「晚风#xxx」。发出去之前先想三秒：这话当面说合适吗？</p>
+
+      <label for="fTitle">标题</label>
+      <input type="text" id="fTitle" maxlength="60" placeholder="一句话说清楚，2～60 字">
+
+      <div class="row">
+        <div>
+          <label for="fTag">分类</label>
+          <select id="fTag" data-site-tags></select>
+        </div>
+        <div>
+          <label for="fNick">昵称 <span class="opt">（选填，最多 12 字）</span></label>
+          <input type="text" id="fNick" maxlength="12" placeholder="不填就是匿名">
+        </div>
+      </div>
+
+      <label for="fContent">内容</label>
+      <textarea id="fContent" rows="6" placeholder="想说的话写在这里……"></textarea>
+      <div class="form-foot">
+        <span class="counter" id="fCounter">0 / 2000</span>
+        <span class="form-msg" id="fMsg"></span>
+      </div>
+      <div class="form-foot">
+        <span></span>
+        <button class="btn primary" id="fSubmit">发布</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="config.js"></script>
+  <script src="demo.js"></script>
+  <script src="api.js"></script>
+  <script>
+    (function () {
+      WF.applySite();
+      if (WF.isDemo()) document.getElementById('demoBanner').hidden = false;
+
+      var state = { page: 1, tag: '', q: '', hasMore: true, loading: false, total: 0 };
+      var listEl = document.getElementById('list');
+      var loadingEl = document.getElementById('loading');
+      var moreBtn = document.getElementById('moreBtn');
+      var chipsEl = document.getElementById('chips');
+
+      function renderChips() {
+        var tags = ['全部'].concat(window.CONFIG.tags || []);
+        chipsEl.innerHTML = '';
+        tags.forEach(function (t) {
+          var val = t === '全部' ? '' : t;
+          var b = document.createElement('button');
+          b.className = 'chip' + (state.tag === val ? ' active' : '');
+          b.textContent = t;
+          b.addEventListener('click', function () {
+            state.tag = val;
+            renderChips();
+            reload();
+          });
+          chipsEl.appendChild(b);
+        });
+      }
+
+      function renderList(items, keepHeader) {
+        if (!items.length && state.page === 1) {
+          if (keepHeader) {
+            listEl.insertAdjacentHTML('beforeend', '<div class="empty">没有找到相关帖子，换个词试试？</div>');
+          } else {
+            listEl.innerHTML = '<div class="empty">这里还静悄悄的，来发第一帖吧 ✨</div>';
+          }
+          return;
+        }
+        if (state.page === 1 && !keepHeader) listEl.innerHTML = '';
+        items.forEach(function (p) {
+          var a = document.createElement('a');
+          a.className = 'thread-card';
+          a.href = 'thread.html?id=' + encodeURIComponent(p.id);
+          var badges = '';
+          if (p.pinned) badges += '<span class="badge-pin">置顶</span>';
+          if (p.featured) badges += '<span class="badge-feature">精华</span>';
+          a.innerHTML =
+            '<div class="title">' + badges + WF.esc(p.title) + '</div>' +
+            '<div class="excerpt">' + WF.esc(p.excerpt || '') + '</div>' +
+            '<div class="meta">' +
+              '<span class="tag-pill">' + WF.esc(p.tag) + '</span>' +
+              '<span>' + WF.esc(p.nickname) + '</span>' +
+              '<span>' + WF.esc(WF.fmtTime(p.created_at)) + '</span>' +
+              '<span class="likes">👍 ' + (p.like_count || 0) + '</span>' +
+              '<span class="replies">💬 ' + (p.reply_count || 0) + '</span>' +
+            '</div>';
+          listEl.appendChild(a);
+        });
+      }
+
+      async function load() {
+        if (state.loading || !state.hasMore) return;
+        state.loading = true;
+        loadingEl.hidden = false;
+        moreBtn.hidden = true;
+        try {
+          var q = '/api/posts?page=' + state.page + '&limit=20' +
+            (state.tag ? '&tag=' + encodeURIComponent(state.tag) : '') +
+            (state.q ? '&q=' + encodeURIComponent(state.q) : '');
+          var data = await WF.api(q);
+          if (state.page === 1 && state.q) {
+            listEl.innerHTML = '<div class="search-tip">搜索「' + WF.esc(state.q) + '」：共 ' + (data.total || 0) + ' 条结果　<a href="javascript:void(0)" id="clearSearch">清除搜索</a></div>';
+            var cs = document.getElementById('clearSearch');
+            if (cs) cs.addEventListener('click', function () { state.q = ''; document.getElementById('q').value = ''; reload(); });
+          }
+          renderList(data.list || [], state.page === 1 && !!state.q);
+          state.hasMore = !!data.hasMore;
+          state.total = data.total || 0;
+        } catch (e) {
+          if (state.page === 1) listEl.innerHTML = '<div class="empty">' + WF.esc(e.message) + '</div>';
+          else alert(e.message);
+        } finally {
+          state.loading = false;
+          loadingEl.hidden = true;
+          moreBtn.hidden = !state.hasMore;
+        }
+      }
+
+      function reload() {
+        state.page = 1;
+        state.hasMore = true;
+        load();
+      }
+
+      moreBtn.addEventListener('click', function () {
+        state.page++;
+        load();
+      });
+
+      renderChips();
+      reload();
+
+      // ===== 搜索 =====
+      var qInput = document.getElementById('q');
+      function doSearch() {
+        state.q = qInput.value.trim();
+        reload();
+      }
+      document.getElementById('searchBtn').addEventListener('click', doSearch);
+      qInput.addEventListener('keydown', function (e) { if (e.key === 'Enter') doSearch(); });
+
+      // ===== 发帖 =====
+      var mask = document.getElementById('composeMask');
+      var fTitle = document.getElementById('fTitle');
+      var fContent = document.getElementById('fContent');
+      var fNick = document.getElementById('fNick');
+      var fTag = document.getElementById('fTag');
+      var fMsg = document.getElementById('fMsg');
+      var fCounter = document.getElementById('fCounter');
+      var fSubmit = document.getElementById('fSubmit');
+
+      fNick.value = WF.getNickname();
+
+      function openCompose() { mask.classList.add('open'); fMsg.textContent = ''; fMsg.className = 'form-msg'; fTitle.focus(); }
+      function closeCompose() { mask.classList.remove('open'); }
+
+      document.getElementById('openCompose').addEventListener('click', openCompose);
+      document.getElementById('closeCompose').addEventListener('click', closeCompose);
+      mask.addEventListener('click', function (e) { if (e.target === mask) closeCompose(); });
+      document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeCompose(); });
+
+      fContent.addEventListener('input', function () {
+        fCounter.textContent = fContent.value.length + ' / 2000';
+        if (fContent.value.length > 2000) fCounter.style.color = '#b23a2e'; else fCounter.style.color = '';
+      });
+
+      fSubmit.addEventListener('click', async function () {
+        fMsg.textContent = '';
+        fMsg.className = 'form-msg';
+        var title = fTitle.value.trim();
+        var content = fContent.value.trim();
+        if (title.length < 2) { fMsg.textContent = '标题至少 2 个字'; fMsg.className = 'form-msg err'; return; }
+        if (!content) { fMsg.textContent = '内容不能为空'; fMsg.className = 'form-msg err'; return; }
+        if (content.length > 2000) { fMsg.textContent = '内容最多 2000 字'; fMsg.className = 'form-msg err'; return; }
+
+        fSubmit.disabled = true;
+        fSubmit.textContent = '发布中…';
+        try {
+          var res = await WF.api('/api/posts', {
+            method: 'POST',
+            body: { title: title, content: content, tag: fTag.value, nickname: fNick.value.trim() }
+          });
+          WF.setNickname(fNick.value.trim());
+          if (res.pending) {
+            fMsg.textContent = '已提交！站长审核通过后才会显示在首页。';
+            fMsg.className = 'form-msg ok';
+            fTitle.value = '';
+            fContent.value = '';
+            fCounter.textContent = '0 / 2000';
+            fSubmit.disabled = false;
+            fSubmit.textContent = '发布';
+            reload();
+            return;
+          }
+          location.href = 'thread.html?id=' + encodeURIComponent(res.id);
+        } catch (e) {
+          fMsg.textContent = e.message;
+          fMsg.className = 'form-msg err';
+          fSubmit.disabled = false;
+          fSubmit.textContent = '发布';
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

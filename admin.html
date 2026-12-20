@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>管理后台 · 晚风信箱</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="topbar">
+    <div class="inner">
+      <a class="brand" href="index.html">
+        <div class="moon"></div>
+        <div>
+          <h1 data-site-name>晚风信箱</h1>
+          <div class="sub" data-site-slogan>校园贴吧 · 匿名发帖 · 自由回复</div>
+        </div>
+      </a>
+      <nav class="nav">
+        <a href="index.html">首页</a>
+        <a href="admin.html" class="on">管理</a>
+      </nav>
+    </div>
+  </div>
+
+  <div class="wrap">
+    <div class="demo-banner" id="demoBanner" hidden>🧪 <b>演示模式</b>：管理员口令是 <code>wanfeng-admin</code>，数据只存在这个浏览器里。</div>
+
+    <div class="admin-box">
+      <h3>🔑 管理员口令</h3>
+      <div class="admin-token-row">
+        <div>
+          <label for="token">ADMIN_TOKEN <span class="opt">（只存在这个标签页里，关掉就没了）</span></label>
+          <input type="password" id="token" placeholder="在 Worker 的 Secret 里设置的那个口令">
+        </div>
+        <button class="btn primary" id="loginBtn">进入后台</button>
+        <button class="btn" id="logoutBtn">退出</button>
+      </div>
+      <div class="form-msg" id="msg"></div>
+    </div>
+
+    <div id="panel" hidden>
+      <div class="admin-box">
+        <h3>⚙️ 站点设置</h3>
+        <div class="admin-row">
+          <div class="grow">
+            <b>先审后发</b>
+            <div class="snapshot">开启后：新帖和新回复先进入「待审核」，你在后台点「通过」才会公开显示。</div>
+          </div>
+          <div class="ops">
+            <button class="btn small" id="reviewBtn">读取中…</button>
+            <button class="btn small" id="exportBtn">⬇️ 导出备份</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="admin-box">
+        <h3>🚫 禁言名单</h3>
+        <div id="bans"><div class="loading" style="padding:14px 0">加载中…</div></div>
+      </div>
+
+      <div class="admin-box">
+        <h3>🚨 被举报的内容 <span class="badge" id="reportBadge" hidden></span></h3>
+        <div id="reports"><div class="loading" style="padding:14px 0">加载中…</div></div>
+      </div>
+
+      <div class="admin-box">
+        <h3>📋 全部帖子</h3>
+        <div id="threads"><div class="loading" style="padding:14px 0">加载中…</div></div>
+      </div>
+
+      <div class="admin-box" id="replyBox" hidden>
+        <h3 id="replyTitle">回复</h3>
+        <div id="replyList"></div>
+      </div>
+    </div>
+
+    <footer>
+      <div>管理操作立即生效 · 请谨慎删帖，手滑了可以用「恢复」</div>
+    </footer>
+  </div>
+
+  <script src="config.js"></script>
+  <script src="demo.js"></script>
+  <script src="api.js"></script>
+  <script>
+    (function () {
+      WF.applySite();
+      if (WF.isDemo()) {
+        document.getElementById('demoBanner').hidden = false;
+        document.getElementById('token').placeholder = '演示模式口令：wanfeng-admin';
+      }
+
+      var tokenEl = document.getElementById('token');
+      var msgEl = document.getElementById('msg');
+      var panel = document.getElementById('panel');
+      var reportsEl = document.getElementById('reports');
+      var threadsEl = document.getElementById('threads');
+      var bansEl = document.getElementById('bans');
+      var replyBox = document.getElementById('replyBox');
+      var replyTitle = document.getElementById('replyTitle');
+      var replyList = document.getElementById('replyList');
+      var reviewBtn = document.getElementById('reviewBtn');
+      var openThreadId = null;
+      var reviewMode = 'off';
+
+      function token() { return tokenEl.value.trim(); }
+
+      function setMsg(text, ok) {
+        msgEl.textContent = text || '';
+        msgEl.className = 'form-msg ' + (ok ? 'ok' : 'err');
+      }
+
+      async function adminApi(path, method, body) {
+        return WF.api(path, { method: method || 'GET', body: body, adminToken: token() });
+      }
+
+      var STATUS_TEXT = { visible: '正常', hidden: '已隐藏', deleted: '已删除', pending: '待审核' };
+
+      function statusBtns(type, id, status) {
+        var ops = [];
+        if (status === 'pending') ops.push('<button class="btn small primary" data-act="status" data-type="' + type + '" data-id="' + id + '" data-to="visible">通过</button>');
+        if (status !== 'visible') ops.push('<button class="btn small" data-act="status" data-type="' + type + '" data-id="' + id + '" data-to="visible">恢复</button>');
+        if (status === 'visible') ops.push('<button class="btn small" data-act="status" data-type="' + type + '" data-id="' + id + '" data-to="hidden">隐藏</button>');
+        if (status !== 'deleted') ops.push('<button class="btn small danger" data-act="status" data-type="' + type + '" data-id="' + id + '" data-to="deleted">删除</button>');
+        ops.push('<button class="btn small danger" data-act="ban" data-type="' + type + '" data-id="' + id + '">禁言</button>');
+        return ops.join('');
+      }
+
+      async function loadSettings() {
+        try {
+          var d = await adminApi('/api/admin/settings');
+          reviewMode = d.review_mode === 'on' ? 'on' : 'off';
+          reviewBtn.textContent = reviewMode === 'on' ? '先审后发：已开启（点击关闭）' : '先审后发：已关闭（点击开启）';
+        } catch (e) { reviewBtn.textContent = '设置加载失败'; }
+      }
+
+      async function loadBans() {
+        try {
+          var data = await adminApi('/api/admin/bans');
+          var list = data.list || [];
+          if (!list.length) { bansEl.innerHTML = '<div class="empty" style="padding:14px 0">没有禁言记录</div>'; return; }
+          var now = new Date().toISOString();
+          bansEl.innerHTML = list.map(function (b) {
+            var active = !b.until || b.until > now;
+            var statusHtml = active
+              ? '<span class="st deleted">生效中</span>'
+              : '<span class="st visible">已过期</span>';
+            return '<div class="admin-row">' +
+              '<div class="grow"><b>#' + b.id + '</b> ' + statusHtml +
+                '<div class="snapshot">身份 ' + WF.esc(b.ip_short) + '… · ' + (b.until ? '解禁：' + WF.esc(WF.fmtTime(b.until)) : '永久') +
+                (b.reason ? ' · 原因：' + WF.esc(b.reason) : '') + ' · 添加于 ' + WF.esc(WF.fmtTime(b.created_at)) + '</div></div>' +
+              '<div class="ops"><button class="btn small" data-act="unban" data-id="' + b.id + '">解除</button></div>' +
+            '</div>';
+          }).join('');
+        } catch (e) {
+          bansEl.innerHTML = '<div class="empty" style="padding:14px 0">' + WF.esc(e.message) + '</div>';
+        }
+      }
+
+      async function loadReports() {
+        try {
+          var data = await adminApi('/api/admin/reports');
+          var list = data.list || [];
+          var pending = list.filter(function (r) { return !r.handled; }).length;
+          var badge = document.getElementById('reportBadge');
+          badge.hidden = pending === 0;
+          badge.textContent = pending + ' 条待处理';
+          if (!list.length) { reportsEl.innerHTML = '<div class="empty" style="padding:14px 0">没有被举报的内容 🎉</div>'; return; }
+          reportsEl.innerHTML = list.map(function (r) {
+            var typeText = r.target_type === 'thread' ? '帖子' : '回复';
+            var ops = '';
+            if (!r.handled) {
+              ops += '<button class="btn small" data-act="handled" data-id="' + r.id + '">标为已处理</button>';
+              ops += '<button class="btn small danger" data-act="deleteTarget" data-type="' + r.target_type + '" data-id="' + r.target_id + '" data-report="' + r.id + '">删除该内容</button>';
+            } else {
+              ops += '<span class="st visible">已处理</span>';
+            }
+            return '<div class="admin-row">' +
+              '<div class="grow"><b>' + typeText + ' #' + r.target_id + '</b>　' + WF.esc(r.reason) +
+                '<div class="snapshot">' + WF.esc(r.snapshot || '（内容已不存在）') + '　·　' + WF.esc(WF.fmtTime(r.created_at)) + '</div></div>' +
+              '<div class="ops">' + ops + '</div>' +
+            '</div>';
+          }).join('');
+        } catch (e) {
+          reportsEl.innerHTML = '<div class="empty" style="padding:14px 0">' + WF.esc(e.message) + '</div>';
+        }
+      }
+
+      async function loadThreads() {
+        try {
+          var data = await adminApi('/api/admin/threads');
+          var list = data.list || [];
+          if (!list.length) { threadsEl.innerHTML = '<div class="empty" style="padding:14px 0">还没有帖子</div>'; return; }
+          threadsEl.innerHTML = list.map(function (t) {
+            var report = t.report_count ? ' <span class="badge">被举报 ' + t.report_count + '</span>' : '';
+            var pinBadge = t.pinned ? ' <span class="badge-pin">置顶</span>' : '';
+            var featBadge = t.featured ? ' <span class="badge-feature">精华</span>' : '';
+            var pendingBadge = t.pending_replies ? ' <span class="st hidden">待审回复 ' + t.pending_replies + '</span>' : '';
+            return '<div class="admin-row">' +
+              '<div class="grow"><b>#' + t.id + '</b> ' + pinBadge + featBadge + WF.esc(t.title) + report + pendingBadge +
+                '<div class="snapshot">' + WF.esc(t.tag) + ' · ' + WF.esc(t.nickname) + ' · ' + WF.esc(WF.fmtTime(t.created_at)) + ' · 回复 ' + (t.reply_count || 0) + '　<span class="st ' + t.status + '">' + (STATUS_TEXT[t.status] || t.status) + '</span></div></div>' +
+              '<div class="ops">' +
+                '<button class="btn small" data-act="viewReplies" data-id="' + t.id + '">回复</button>' +
+                '<a class="btn small" href="thread.html?id=' + t.id + '" target="_blank">查看</a>' +
+                '<button class="btn small" data-act="pin" data-id="' + t.id + '" data-to="' + (t.pinned ? 0 : 1) + '">' + (t.pinned ? '取消置顶' : '置顶') + '</button>' +
+                '<button class="btn small" data-act="feature" data-id="' + t.id + '" data-to="' + (t.featured ? 0 : 1) + '">' + (t.featured ? '取消精华' : '加精') + '</button>' +
+                statusBtns('thread', t.id, t.status) +
+              '</div>' +
+            '</div>';
+          }).join('');
+        } catch (e) {
+          threadsEl.innerHTML = '<div class="empty" style="padding:14px 0">' + WF.esc(e.message) + '</div>';
+        }
+      }
+
+      async function loadReplies(threadId) {
+        openThreadId = threadId;
+        replyBox.hidden = false;
+        replyTitle.textContent = '回复 · 帖子 #' + threadId;
+        replyList.innerHTML = '<div class="loading" style="padding:14px 0">加载中…</div>';
+        try {
+          var data = await adminApi('/api/admin/thread/' + threadId);
+          var replies = data.replies || [];
+          if (!replies.length) { replyList.innerHTML = '<div class="empty" style="padding:14px 0">这条帖子还没有回复</div>'; return; }
+          replyList.innerHTML = replies.map(function (r, idx) {
+            return '<div class="admin-row">' +
+              '<div class="grow"><b>#' + (idx + 1) + '</b> ' + WF.esc(r.nickname) + '　<span class="st ' + r.status + '">' + (STATUS_TEXT[r.status] || r.status) + '</span>' +
+                '<div class="snapshot">' + WF.esc(r.content) + '　·　' + WF.esc(WF.fmtTime(r.created_at)) + '</div></div>' +
+              '<div class="ops">' + statusBtns('reply', r.id, r.status) + '</div>' +
+            '</div>';
+          }).join('');
+        } catch (e) {
+          replyList.innerHTML = '<div class="empty" style="padding:14px 0">' + WF.esc(e.message) + '</div>';
+        }
+      }
+
+      async function refreshAll() {
+        await Promise.all([loadSettings(), loadBans(), loadReports(), loadThreads()]);
+        if (openThreadId) await loadReplies(openThreadId);
+      }
+
+      async function askBan(type, id) {
+        var d = prompt('禁言作者多少天？（填 0 为永久，取消则不操作）', '7');
+        if (d === null) return;
+        var days = parseInt(d, 10);
+        if (isNaN(days) || days < 0) { alert('天数不对'); return; }
+        var reason = prompt('禁言原因（选填）：', '') || '';
+        await adminApi('/api/admin/ban', 'POST', { targetType: type, targetId: id, days: days, reason: reason });
+        await refreshAll();
+      }
+
+      // 事件委托
+      panel.addEventListener('click', async function (e) {
+        var btn = e.target.closest('button[data-act]');
+        if (!btn) return;
+        var act = btn.getAttribute('data-act');
+        try {
+          if (act === 'status') {
+            var type = btn.getAttribute('data-type');
+            var id = btn.getAttribute('data-id');
+            var to = btn.getAttribute('data-to');
+            if (to === 'deleted' && !confirm('确定删除吗？（可以恢复）')) return;
+            await adminApi('/api/admin/' + (type === 'thread' ? 'thread' : 'reply') + '/' + id + '/status', 'POST', { status: to });
+            await refreshAll();
+          } else if (act === 'handled') {
+            await adminApi('/api/admin/report/' + btn.getAttribute('data-id') + '/handled', 'POST');
+            await refreshAll();
+          } else if (act === 'deleteTarget') {
+            var dtype = btn.getAttribute('data-type');
+            var did = btn.getAttribute('data-id');
+            if (!confirm('确定删除被举报的这条内容吗？（可以恢复）')) return;
+            await adminApi('/api/admin/' + (dtype === 'thread' ? 'thread' : 'reply') + '/' + did + '/status', 'POST', { status: 'deleted' });
+            await adminApi('/api/admin/report/' + btn.getAttribute('data-report') + '/handled', 'POST');
+            await refreshAll();
+          } else if (act === 'viewReplies') {
+            await loadReplies(parseInt(btn.getAttribute('data-id'), 10));
+            replyBox.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          } else if (act === 'pin') {
+            await adminApi('/api/admin/thread/' + btn.getAttribute('data-id') + '/flags', 'POST', { pinned: parseInt(btn.getAttribute('data-to'), 10) });
+            await refreshAll();
+          } else if (act === 'feature') {
+            await adminApi('/api/admin/thread/' + btn.getAttribute('data-id') + '/flags', 'POST', { featured: parseInt(btn.getAttribute('data-to'), 10) });
+            await refreshAll();
+          } else if (act === 'unban') {
+            await adminApi('/api/admin/ban/' + btn.getAttribute('data-id') + '/remove', 'POST');
+            await refreshAll();
+          } else if (act === 'ban') {
+            await askBan(btn.getAttribute('data-type'), btn.getAttribute('data-id'));
+          }
+        } catch (err) {
+          alert(err.message);
+        }
+      });
+
+      reviewBtn.addEventListener('click', async function () {
+        try {
+          var next = reviewMode === 'on' ? 'off' : 'on';
+          await adminApi('/api/admin/settings', 'POST', { review_mode: next });
+          await loadSettings();
+        } catch (e) { alert(e.message); }
+      });
+
+      document.getElementById('exportBtn').addEventListener('click', async function () {
+        try {
+          var data = await adminApi('/api/admin/export');
+          var blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+          var d = new Date();
+          var p = function (n) { return n < 10 ? '0' + n : '' + n; };
+          var name = 'wanfeng-backup-' + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes()) + '.json';
+          var a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = name;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          setTimeout(function () { URL.revokeObjectURL(a.href); }, 3000);
+        } catch (e) { alert(e.message); }
+      });
+
+      async function login() {
+        if (!token()) { setMsg('先填管理员口令', false); return; }
+        setMsg('验证中…', true);
+        try {
+          await adminApi('/api/admin/threads');
+          sessionStorage.setItem('wf_admin_token', token());
+          panel.hidden = false;
+          setMsg('口令正确，已进入后台', true);
+          refreshAll();
+        } catch (e) {
+          panel.hidden = true;
+          setMsg(e.message, false);
+        }
+      }
+
+      document.getElementById('loginBtn').addEventListener('click', login);
+      tokenEl.addEventListener('keydown', function (e) { if (e.key === 'Enter') login(); });
+      document.getElementById('logoutBtn').addEventListener('click', function () {
+        sessionStorage.removeItem('wf_admin_token');
+        tokenEl.value = '';
+        panel.hidden = true;
+        openThreadId = null;
+        replyBox.hidden = true;
+        setMsg('已退出', true);
+      });
+
+      // 自动填入上次的口令
+      var saved = sessionStorage.getItem('wf_admin_token');
+      if (saved) { tokenEl.value = saved; login(); }
+    })();
+  </script>
+</body>
+</html>

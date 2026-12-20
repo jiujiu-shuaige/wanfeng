@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "wanfeng-letter",
+  "main": "_worker.js",
+  "compatibility_date": "2026-12-16",
+  "assets": {
+    "directory": ".",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "wanfeng-db",
+      "database_id": "6659afdb-1789-49b7-a226-b4e379dcb7e4"
+    }
+  ]
+}

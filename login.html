@@ -39,9 +39,6 @@
         <input type="text" id="lUser" maxlength="16" placeholder="输入你的用户名" autocomplete="username">
         <label for="lPass">密码</label>
         <input type="password" id="lPass" maxlength="64" placeholder="输入密码" autocomplete="current-password">
-        <div class="turnstile-row" id="lTurnstileRow" hidden>
-          <div class="cf-turnstile" id="lTurnstile" data-theme="light" data-language="zh-cn"></div>
-        </div>
         <div class="form-foot">
           <span class="form-msg" id="lMsg"></span>
           <button class="btn primary" type="submit" id="lSubmit">登录</button>
@@ -56,8 +53,11 @@
         <input type="password" id="rPass" maxlength="64" placeholder="设置密码" autocomplete="new-password">
         <label for="rPass2">确认密码</label>
         <input type="password" id="rPass2" maxlength="64" placeholder="再输一遍密码" autocomplete="new-password">
-        <div class="turnstile-row" id="rTurnstileRow" hidden>
-          <div class="cf-turnstile" id="rTurnstile" data-theme="light" data-language="zh-cn"></div>
+        <label for="rCaptcha">图形验证码 <span class="opt">（不区分大小写，点图片可换一张）</span></label>
+        <div class="captcha-row">
+          <div id="captchaBox" class="captcha-box" title="点击换一张"></div>
+          <input type="text" id="rCaptcha" maxlength="4" placeholder="输入图中 4 位字符" autocomplete="off" spellcheck="false">
+          <button type="button" class="btn small" id="captchaRefresh">换一张</button>
         </div>
         <div class="form-foot">
           <span class="form-msg" id="rMsg"></span>
@@ -81,27 +81,21 @@
       WF.applySite();
       if (WF.isDemo()) document.getElementById('demoBanner').hidden = false;
 
-      // ===== 人机验证（Turnstile，可选；config.js 里填了 Site Key 才启用）=====
-      var tsKey = ((window.CONFIG && window.CONFIG.turnstileSiteKey) || '').trim();
-      var useTurnstile = !!tsKey && !WF.isDemo();
-      if (useTurnstile) {
-        document.getElementById('lTurnstileRow').hidden = false;
-        document.getElementById('rTurnstileRow').hidden = false;
-        document.getElementById('lTurnstile').setAttribute('data-sitekey', tsKey);
-        document.getElementById('rTurnstile').setAttribute('data-sitekey', tsKey);
-        var tsScript = document.createElement('script');
-        tsScript.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js';
-        tsScript.async = true; tsScript.defer = true;
-        document.head.appendChild(tsScript);
+      // ===== 图形验证码（注册用，自绘 SVG，不依赖外部服务）=====
+      var captchaId = '';
+      async function loadCaptcha() {
+        var box = document.getElementById('captchaBox');
+        try {
+          var d = await WF.api('/api/captcha');
+          captchaId = d.id;
+          box.innerHTML = d.svg;
+        } catch (e) {
+          captchaId = '';
+          box.innerHTML = '<span class="captcha-err">加载失败，点此重试</span>';
+        }
       }
-      function tsToken(form) {
-        if (!useTurnstile) return '';
-        var el = form.querySelector('[name="cf-turnstile-response"]');
-        return el ? el.value : '';
-      }
-      function tsReset() {
-        if (useTurnstile && window.turnstile) { try { window.turnstile.reset(); } catch (e) {} }
-      }
+      document.getElementById('captchaBox').addEventListener('click', loadCaptcha);
+      document.getElementById('captchaRefresh').addEventListener('click', loadCaptcha);
 
       var next = WF.safeNext(WF.param('next'));
       var tabLogin = document.getElementById('tabLogin');
@@ -115,6 +109,7 @@
         tabRegister.classList.toggle('active', !isLogin);
         loginForm.hidden = !isLogin;
         registerForm.hidden = isLogin;
+        if (!isLogin && !captchaId) loadCaptcha();
       }
       tabLogin.addEventListener('click', function () { switchTab('login'); });
       tabRegister.addEventListener('click', function () { switchTab('register'); });
@@ -138,15 +133,12 @@
         var username = document.getElementById('lUser').value.trim();
         var password = document.getElementById('lPass').value;
         if (!username || !password) { msg.textContent = '用户名和密码都要填'; msg.className = 'form-msg err'; return; }
-        var tt = tsToken(loginForm);
-        if (useTurnstile && !tt) { msg.textContent = '请先完成上方的人机验证'; msg.className = 'form-msg err'; return; }
         btn.disabled = true; btn.textContent = '登录中…';
         try {
-          var res = await WF.api('/api/auth/login', { method: 'POST', body: { username: username, password: password, turnstileToken: tt } });
+          var res = await WF.api('/api/auth/login', { method: 'POST', body: { username: username, password: password } });
           WF.setToken(res.token);
           goAfterLogin();
         } catch (err) {
-          tsReset();
           msg.textContent = err.message;
           msg.className = 'form-msg err';
           btn.disabled = false; btn.textContent = '登录';
@@ -165,15 +157,16 @@
         if (!/^[A-Za-z0-9_\u4e00-\u9fa5]{2,16}$/.test(username)) { msg.textContent = '用户名要 2～16 位，只能用中文、字母、数字、下划线'; msg.className = 'form-msg err'; return; }
         if (password.length < 6) { msg.textContent = '密码至少 6 位'; msg.className = 'form-msg err'; return; }
         if (password !== password2) { msg.textContent = '两次输入的密码不一样'; msg.className = 'form-msg err'; return; }
-        var tt2 = tsToken(registerForm);
-        if (useTurnstile && !tt2) { msg.textContent = '请先完成上方的人机验证'; msg.className = 'form-msg err'; return; }
+        var capCode = document.getElementById('rCaptcha').value.trim();
+        if (!capCode) { msg.textContent = '请输入图形验证码'; msg.className = 'form-msg err'; return; }
         btn.disabled = true; btn.textContent = '注册中…';
         try {
-          var res = await WF.api('/api/auth/register', { method: 'POST', body: { username: username, password: password, turnstileToken: tt2 } });
+          var res = await WF.api('/api/auth/register', { method: 'POST', body: { username: username, password: password, captchaId: captchaId, captchaCode: capCode } });
           WF.setToken(res.token);
           goAfterLogin();
         } catch (err) {
-          tsReset();
+          loadCaptcha();
+          document.getElementById('rCaptcha').value = '';
           msg.textContent = err.message;
           msg.className = 'form-msg err';
           btn.disabled = false; btn.textContent = '注册并登录';

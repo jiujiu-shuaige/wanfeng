@@ -282,6 +282,15 @@ textarea { resize: vertical; line-height: 1.7; }
 .auth-card .form-foot { margin-top: 16px; }
 .turnstile-row { margin-top: 14px; min-height: 66px; }
 .turnstile-row[hidden] { display: none; }
+.captcha-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+.captcha-box {
+  width: 132px; height: 46px; border-radius: 8px; overflow: hidden; flex: none;
+  border: 1px solid var(--line); background: #f5f1e6; cursor: pointer; display: flex;
+  align-items: center; justify-content: center;
+}
+.captcha-box svg { display: block; width: 132px; height: 46px; }
+.captcha-box .captcha-err { font-size: 11px; color: var(--danger); padding: 4px; text-align: center; }
+.captcha-row input { flex: 1; min-width: 110px; text-transform: uppercase; letter-spacing: 2px; font-weight: 700; }
 .auth-note { margin-top: 16px; font-size: 12px; color: var(--muted); text-align: center; }
 
 .who-line { font-size: 12.5px; color: var(--muted); line-height: 1.6; margin: 2px 0 6px; }

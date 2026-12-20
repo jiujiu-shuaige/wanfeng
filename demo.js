@@ -38,6 +38,7 @@
       sessions: {},
       devices: [],
       adminDevices: [],
+      captchas: {},
       settings: { review_mode: 'off' },
       seq: { thread: 4, reply: 6, report: 1, ban: 1, user: 1 }
     };
@@ -194,10 +195,31 @@
       };
     }
 
+    // ---------- 图形验证码 ----------
+    if (method === 'GET' && p === '/api/captcha') {
+      if (!db.captchas) db.captchas = {};
+      var capChars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      var capCode0 = '';
+      for (var cci = 0; cci < 4; cci++) capCode0 += capChars[Math.floor(Math.random() * capChars.length)];
+      var capId0 = 'c' + Math.random().toString(36).slice(2, 10);
+      db.captchas[capId0] = { answer: capCode0, expires: new Date(Date.now() + 5 * 60000).toISOString() };
+      save(db);
+      var capParts = ['<svg xmlns="http://www.w3.org/2000/svg" width="132" height="46" viewBox="0 0 132 46"><rect width="132" height="46" rx="8" fill="#f5f1e6"/>'];
+      for (var cl = 0; cl < 4; cl++) {
+        var cx0 = 15 + cl * 27 + Math.floor(Math.random() * 6), cy0 = 31 + Math.floor(Math.random() * 5), crot = -20 + Math.floor(Math.random() * 40);
+        capParts.push('<text x="' + cx0 + '" y="' + cy0 + '" font-family="Arial, sans-serif" font-size="26" font-weight="700" fill="#3a3a3a" transform="rotate(' + crot + ' ' + cx0 + ' ' + cy0 + ')">' + capCode0[cl] + '</text>');
+      }
+      capParts.push('</svg>');
+      return { id: capId0, svg: capParts.join('') };
+    }
+
     // ---------- 账号 ----------
     if (method === 'POST' && p === '/api/auth/register') {
       var rname = clean(body.username);
       var rpwd = String(body.password == null ? '' : body.password);
+      var capRec = db.captchas && db.captchas[body.captchaId];
+      if (capRec) delete db.captchas[body.captchaId];
+      if (!capRec || capRec.expires < nowIso() || String(capRec.answer).toUpperCase() !== clean(body.captchaCode).toUpperCase()) fail('图形验证码错误或已过期，请点击图片换一张重试', 400);
       if (!/^[A-Za-z0-9_\u4e00-\u9fa5]{2,16}$/.test(rname)) fail('用户名要 2～16 位，只能用中文、字母、数字、下划线', 400);
       if (rpwd.length < 6 || rpwd.length > 64) fail('密码要 6～64 位', 400);
       if ((db.users || []).some(function (u) { return u.username === rname; })) fail('这个用户名已经有人用了，换一个', 409);
@@ -219,7 +241,7 @@
       if (!lu) {
         if (db.ulock.until && db.ulock.until <= nowIso()) { db.ulock.fails = 0; db.ulock.until = null; }
         db.ulock.fails = (db.ulock.fails || 0) + 1;
-        if (db.ulock.fails >= 10) { db.ulock.until = new Date(Date.now() + 10 * 60000).toISOString(); db.ulock.fails = 0; save(db); fail('密码错误次数过多，已暂停登录 10 分钟', 429); }
+        if (db.ulock.fails >= 5) { db.ulock.until = new Date(Date.now() + 10 * 60000).toISOString(); db.ulock.fails = 0; save(db); fail('密码连续错误 5 次，已暂停登录 10 分钟', 429); }
         save(db);
         fail('用户名或密码不对', 401);
       }

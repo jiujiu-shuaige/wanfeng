@@ -226,13 +226,19 @@ const api = {
         return json({ ok: true, autoHidden }, 201, h);
       }
 
+      // ---------- 图形验证码 ----------
+      if (request.method === 'GET' && path === '/api/captcha') {
+        const cap = await createCaptcha(env);
+        return json(cap, 200, h);
+      }
+
       // ---------- 账号 ----------
       if (request.method === 'POST' && path === '/api/auth/register') {
         const body = await readJson(request);
         const username = clean(body.username);
         const password = String(body.password == null ? '' : body.password);
-        if (env.TURNSTILE_SECRET && !(await verifyTurnstile(body.turnstileToken, request, env))) {
-          return json({ error: '人机验证未通过，请刷新页面后重试' }, 400, h);
+        if (!(await verifyCaptcha(env, body.captchaId, body.captchaCode))) {
+          return json({ error: '图形验证码错误或已过期，请点击图片换一张重试' }, 400, h);
         }
         if (!/^[A-Za-z0-9_\u4e00-\u9fa5]{2,16}$/.test(username)) return json({ error: '用户名要 2～16 位，只能用中文、字母、数字、下划线' }, 400, h);
         if (password.length < 6 || password.length > 64) return json({ error: '密码要 6～64 位' }, 400, h);
@@ -253,9 +259,7 @@ const api = {
         const body = await readJson(request);
         const username = clean(body.username);
         const password = String(body.password == null ? '' : body.password);
-        if (env.TURNSTILE_SECRET && !(await verifyTurnstile(body.turnstileToken, request, env))) {
-          return json({ error: '人机验证未通过，请刷新页面后重试' }, 400, h);
-        }
+        // 登录不强制人机验证（已有密码 + 连续错 10 次锁 10 分钟）；人机验证只用于注册
         const lockKey = 'ulogin_fail_' + iph;
         const lockRow = await env.DB.prepare('SELECT value FROM settings WHERE key = ?').bind(lockKey).first();
         let rec = null;
@@ -275,9 +279,9 @@ const api = {
           if (rec && rec.until && rec.until <= now) fails = 0;
           fails++;
           let until = null;
-          if (fails >= 10) { until = new Date(Date.now() + 10 * 60000).toISOString(); fails = 0; }
+          if (fails >= 5) { until = new Date(Date.now() + 10 * 60000).toISOString(); fails = 0; }
           await setSetting(env, lockKey, JSON.stringify({ fails: fails, until: until }));
-          return json({ error: until ? '密码错误次数过多，已暂停登录 10 分钟' : '用户名或密码不对' }, until ? 429 : 401, h);
+          return json({ error: until ? '密码连续错误 5 次，已暂停登录 10 分钟' : '用户名或密码不对' }, until ? 429 : 401, h);
         }
         if (lockRow) await env.DB.prepare('DELETE FROM settings WHERE key = ?').bind(lockKey).run();
 
@@ -754,6 +758,60 @@ async function verifyTurnstile(token, request, env) {
   } catch (e) {
     return false;
   }
+}
+
+// ===== 图形验证码（自绘 SVG，5 分钟有效，一次性）=====
+function randomHex(n) {
+  const a = new Uint8Array(n);
+  crypto.getRandomValues(a);
+  return bytesToHex(a);
+}
+
+function captchaSvg(code) {
+  const colors = ['#8a4b1c', '#1f4e79', '#2f6b3a', '#6b2d5c', '#3a3a3a'];
+  const parts = ['<svg xmlns="http://www.w3.org/2000/svg" width="132" height="46" viewBox="0 0 132 46"><rect width="132" height="46" rx="8" fill="#f5f1e6"/>'];
+  for (let i = 0; i < 5; i++) {
+    const x1 = Math.floor(Math.random() * 132), y1 = Math.floor(Math.random() * 46);
+    const x2 = Math.floor(Math.random() * 132), y2 = Math.floor(Math.random() * 46);
+    parts.push('<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="' + colors[i % colors.length] + '" stroke-width="1.2" opacity="0.45"/>');
+  }
+  for (let i = 0; i < 18; i++) {
+    parts.push('<circle cx="' + Math.floor(Math.random() * 132) + '" cy="' + Math.floor(Math.random() * 46) + '" r="1.3" fill="' + colors[i % colors.length] + '" opacity="0.4"/>');
+  }
+  for (let i = 0; i < code.length; i++) {
+    const x = 15 + i * 27 + Math.floor(Math.random() * 6);
+    const y = 30 + Math.floor(Math.random() * 7);
+    const rot = -22 + Math.floor(Math.random() * 44);
+    parts.push('<text x="' + x + '" y="' + y + '" font-family="Arial, Helvetica, sans-serif" font-size="26" font-weight="700" fill="' + colors[i % colors.length] + '" transform="rotate(' + rot + ' ' + x + ' ' + y + ')">' + code[i] + '</text>');
+  }
+  parts.push('</svg>');
+  return parts.join('');
+}
+
+async function createCaptcha(env) {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const rnd = new Uint8Array(4);
+  crypto.getRandomValues(rnd);
+  let code = '';
+  for (let i = 0; i < 4; i++) code += chars[rnd[i] % chars.length];
+  const id = randomHex(8);
+  const now = new Date();
+  const exp = new Date(now.getTime() + 5 * 60000).toISOString();
+  try { await env.DB.prepare('DELETE FROM captchas WHERE expires_at < ?').bind(now.toISOString()).run(); } catch (e) {}
+  await env.DB.prepare('INSERT INTO captchas (id, answer, expires_at, created_at) VALUES (?, ?, ?, ?)')
+    .bind(id, code, exp, now.toISOString()).run();
+  return { id: id, svg: captchaSvg(code) };
+}
+
+async function verifyCaptcha(env, id, input) {
+  const cid = clean(id).slice(0, 32);
+  const ans = clean(input).toUpperCase().slice(0, 8);
+  if (!cid || !ans) return false;
+  const row = await env.DB.prepare('SELECT answer, expires_at FROM captchas WHERE id = ?').bind(cid).first();
+  if (!row) return false;
+  await env.DB.prepare('DELETE FROM captchas WHERE id = ?').bind(cid).run();
+  if (row.expires_at < new Date().toISOString()) return false;
+  return String(row.answer).toUpperCase() === ans;
 }
 
 // ===== 账号相关工具 =====

@@ -45,6 +45,7 @@ const api = {
 
         const rows = await env.DB.prepare(
           `SELECT t.id, t.title, substr(t.content, 1, 140) AS excerpt, t.tag, t.nickname,
+                  t.user_id AS author_id,
                   COALESCE(u.title, '') AS author_title, COALESCE(u.role, 'user') AS author_role,
                   t.pinned, t.featured, t.created_at,
                   (SELECT COUNT(*) FROM replies r WHERE r.thread_id = t.id AND r.status = 'visible') AS reply_count,
@@ -59,13 +60,38 @@ const api = {
         return json({ list, total, page, limit, hasMore: offset + list.length < total }, 200, h);
       }
 
+      // ---------- 公开个人主页 ----------
+      let pm = path.match(/^\/api\/users\/(\d+)$/);
+      if (request.method === 'GET' && pm) {
+        const uid = parseInt(pm[1], 10);
+        const pu = await env.DB.prepare('SELECT id, username, role, title, created_at FROM users WHERE id = ?').bind(uid).first();
+        if (!pu) return json({ error: '用户不存在' }, 404, h);
+        const tc = await env.DB.prepare("SELECT COUNT(*) AS c FROM threads WHERE user_id = ? AND status = 'visible'").bind(uid).first();
+        const rc = await env.DB.prepare("SELECT COUNT(*) AS c FROM replies WHERE user_id = ? AND status = 'visible'").bind(uid).first();
+        const lc = await env.DB.prepare("SELECT COUNT(*) AS c FROM likes l JOIN threads t ON t.id = l.thread_id WHERE t.user_id = ? AND t.status = 'visible'").bind(uid).first();
+        const ths = await env.DB.prepare(
+          `SELECT t.id, t.title, substr(t.content, 1, 100) AS excerpt, t.tag, t.pinned, t.featured, t.created_at,
+                  (SELECT COUNT(*) FROM replies r WHERE r.thread_id = t.id AND r.status = 'visible') AS reply_count,
+                  (SELECT COUNT(*) FROM likes l WHERE l.thread_id = t.id) AS like_count,
+                  (SELECT COUNT(*) FROM images i WHERE i.thread_id = t.id) AS image_count
+           FROM threads t WHERE t.user_id = ? AND t.status = 'visible' ORDER BY t.pinned DESC, t.id DESC LIMIT 50`
+        ).bind(uid).all();
+        const rps = await env.DB.prepare(
+          `SELECT r.id, r.thread_id, r.content, r.created_at, t.title AS thread_title
+           FROM replies r JOIN threads t ON t.id = r.thread_id
+           WHERE r.user_id = ? AND r.status = 'visible' AND t.status = 'visible'
+           ORDER BY r.id DESC LIMIT 20`
+        ).bind(uid).all();
+        return json({ user: pu, threadCount: (tc && tc.c) || 0, replyCount: (rc && rc.c) || 0, likeCount: (lc && lc.c) || 0, threads: ths.results || [], replies: rps.results || [] }, 200, h);
+      }
+
       let m = path.match(/^\/api\/posts\/(\d+)$/);
       if (request.method === 'GET' && m) {
         const id = parseInt(m[1], 10);
         const thread = await env.DB.prepare('SELECT * FROM threads WHERE id = ?').bind(id).first();
         if (!thread || thread.status !== 'visible') return json({ error: '帖子不存在或已被删除' }, 404, h);
         const replies = await env.DB.prepare(
-          "SELECT r.id, r.thread_id, r.content, r.nickname, r.reply_to, r.created_at, COALESCE(u.title, '') AS author_title, COALESCE(u.role, 'user') AS author_role FROM replies r LEFT JOIN users u ON u.id = r.user_id WHERE r.thread_id = ? AND r.status = 'visible' ORDER BY r.id ASC"
+          "SELECT r.id, r.thread_id, r.content, r.nickname, r.reply_to, r.created_at, r.user_id AS author_id, COALESCE(u.title, '') AS author_title, COALESCE(u.role, 'user') AS author_role FROM replies r LEFT JOIN users u ON u.id = r.user_id WHERE r.thread_id = ? AND r.status = 'visible' ORDER BY r.id ASC"
         ).bind(id).all();
         const likeCount = await env.DB.prepare('SELECT COUNT(*) AS c FROM likes WHERE thread_id = ?').bind(id).first();
         const liked = await env.DB.prepare('SELECT 1 AS x FROM likes WHERE thread_id = ? AND ip_hash = ?').bind(id, iph).first();
@@ -78,6 +104,7 @@ const api = {
           thread.author_role = 'user';
         }
         delete thread.ip_hash;
+        thread.author_id = thread.user_id || null;
         delete thread.user_id;
         thread.like_count = (likeCount && likeCount.c) || 0;
         thread.liked = !!liked;

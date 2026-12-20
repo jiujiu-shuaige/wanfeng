@@ -57,7 +57,7 @@
             '<div class="avatar">' + WF.esc((u.username || '?').slice(0, 1).toUpperCase()) + '</div>' +
             '<div class="profile-info">' +
               '<h2>' + WF.esc(u.username) + (u.title ? '<span class="title-badge">' + WF.esc(u.title) + '</span>' : '') + '</h2>' +
-              '<div class="profile-meta">加入于 ' + WF.esc(WF.fmtTime(u.created_at)) + (u.role === 'admin' ? ' · 管理员账号（登录即拥有后台权限，<a class="blue-link" href="admin.html">进入后台</a>）' : '') + '</div>' +
+              '<div class="profile-meta">加入于 ' + WF.esc(WF.fmtTime(u.created_at)) + ' · <a class="blue-link" href="user.html?id=' + encodeURIComponent(u.id) + '">查看我的公开主页</a>' + (u.role === 'admin' ? ' · 管理员账号（<a class="blue-link" href="admin.html">进入后台</a>）' : '') + '</div>' +
               '<div class="profile-stats">' +
                 '<span><b>' + (me.threadCount || 0) + '</b> 篇帖子</span>' +
                 '<span><b>' + (me.replyCount || 0) + '</b> 条回复</span>' +

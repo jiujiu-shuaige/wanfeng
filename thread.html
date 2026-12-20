@@ -73,7 +73,7 @@
           '<article class="post">' +
             '<div class="meta">' +
               '<span class="tag-pill">' + WF.esc(t.tag) + '</span>' +
-              '<span>楼主：' + WF.esc(t.nickname) + (t.author_title ? '<span class="title-badge">' + WF.esc(t.author_title) + '</span>' : '') + '</span>' +
+              '<span>楼主：' + (t.author_id ? '<a class="user-link" href="user.html?id=' + encodeURIComponent(t.author_id) + '">' + WF.esc(t.nickname) + '</a>' : WF.esc(t.nickname)) + (t.author_title ? '<span class="title-badge">' + WF.esc(t.author_title) + '</span>' : '') + '</span>' +
               '<span>' + WF.esc(WF.fmtTime(t.created_at)) + '</span>' +
             '</div>' +
             '<h2>' + badges + WF.esc(t.title) + '</h2>' +
@@ -145,7 +145,7 @@
             div.innerHTML =
               '<div class="r-meta">' +
                 '<span class="floor">#' + (idx + 1) + '</span>' +
-                '<span>' + WF.esc(r.nickname) + (r.author_title ? '<span class="title-badge">' + WF.esc(r.author_title) + '</span>' : '') + '</span>' +
+                '<span>' + (r.author_id ? '<a class="user-link" href="user.html?id=' + encodeURIComponent(r.author_id) + '">' + WF.esc(r.nickname) + '</a>' : WF.esc(r.nickname)) + (r.author_title ? '<span class="title-badge">' + WF.esc(r.author_title) + '</span>' : '') + '</span>' +
                 '<span>' + WF.esc(WF.fmtTime(r.created_at)) + '</span>' +
               '</div>' +
               quote +

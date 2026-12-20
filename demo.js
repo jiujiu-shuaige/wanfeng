@@ -170,6 +170,30 @@
     // ---------- 公开 ----------
     if (method === 'GET' && p === '/api/health') return { ok: true, name: '晚风信箱 API（演示模式）', version: 2 };
 
+    // ---------- 公开个人主页 ----------
+    var upm = p.match(/^\/api\/users\/(\d+)$/);
+    if (method === 'GET' && upm) {
+      var puid = parseInt(upm[1], 10);
+      var pu = (db.users || []).find(function (x) { return x.id === puid; });
+      if (!pu) fail('用户不存在', 404);
+      var pths = (db.threads || []).filter(function (t) { return t.user_id === puid && t.status === 'visible'; }).sort(function (a, b) { return ((b.pinned || 0) - (a.pinned || 0)) || (b.id - a.id); }).map(function (t) {
+        return { id: t.id, title: t.title, excerpt: t.content.slice(0, 100), tag: t.tag, pinned: t.pinned || 0, featured: t.featured || 0, created_at: t.created_at, reply_count: replyCount(db, t.id), like_count: likeCount(db, t.id), image_count: (t.images || []).length };
+      });
+      var prps = (db.replies || []).filter(function (r) { return r.user_id === puid && r.status === 'visible'; }).sort(function (a, b) { return b.id - a.id; }).slice(0, 20).map(function (r) {
+        var tt = (db.threads || []).find(function (x) { return x.id === r.thread_id && x.status === 'visible'; });
+        return tt ? { id: r.id, thread_id: r.thread_id, content: r.content, created_at: r.created_at, thread_title: tt.title } : null;
+      }).filter(Boolean);
+      var likeTotal = (db.likes || []).filter(function (l) {
+        return (db.threads || []).some(function (x) { return x.id === l.thread_id && x.status === 'visible' && x.user_id === puid; });
+      }).length;
+      return {
+        user: { id: pu.id, username: pu.username, role: pu.role || 'user', title: pu.title || '', created_at: pu.created_at },
+        threadCount: pths.length,
+        replyCount: (db.replies || []).filter(function (r) { return r.user_id === puid && r.status === 'visible'; }).length,
+        likeCount: likeTotal, threads: pths, replies: prps
+      };
+    }
+
     // ---------- 账号 ----------
     if (method === 'POST' && p === '/api/auth/register') {
       var rname = clean(body.username);
@@ -263,7 +287,7 @@
         var au = titleOf(db, t.user_id);
         return {
           id: t.id, title: t.title, excerpt: t.content.slice(0, 140), tag: t.tag, nickname: t.nickname,
-          author_title: au.title, author_role: au.role,
+          author_title: au.title, author_role: au.role, author_id: t.user_id || null,
           pinned: t.pinned || 0, featured: t.featured || 0, created_at: t.created_at,
           reply_count: replyCount(db, t.id), like_count: likeCount(db, t.id),
           image_count: (t.images || []).length
@@ -282,12 +306,13 @@
       var tau = titleOf(db, t.user_id);
       thread.author_title = tau.title;
       thread.author_role = tau.role;
+      thread.author_id = t.user_id || null;
       thread.images = (t.images || []).map(function (src, i) { return { id: i + 1, url: src }; });
       thread.like_count = likeCount(db, id);
       thread.liked = db.likes.some(function (l) { return l.thread_id === id && l.ip_hash === IPH; });
       var reps = db.replies.filter(function (r) { return r.thread_id === id && r.status === 'visible'; }).map(function (r) {
         var rau = titleOf(db, r.user_id);
-        return { id: r.id, thread_id: r.thread_id, content: r.content, nickname: r.nickname, author_title: rau.title, author_role: rau.role, reply_to: r.reply_to || null, created_at: r.created_at };
+        return { id: r.id, thread_id: r.thread_id, content: r.content, nickname: r.nickname, author_id: r.user_id || null, author_title: rau.title, author_role: rau.role, reply_to: r.reply_to || null, created_at: r.created_at };
       });
       return { thread: thread, replies: reps };
     }

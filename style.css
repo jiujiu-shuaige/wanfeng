@@ -276,6 +276,27 @@ textarea { resize: vertical; line-height: 1.7; }
 
 .who-line { font-size: 12.5px; color: var(--muted); line-height: 1.6; margin: 2px 0 6px; }
 .who-line b { color: var(--ink); }
+/* ===== 帖子图片 ===== */
+.img-picker { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.img-add-btn {
+  display: inline-flex; align-items: center; gap: 4px; padding: 7px 16px; border-radius: 999px;
+  border: 1px dashed #cbbfa6; background: #fffaf0; color: var(--brand); font-size: 13.5px;
+  font-weight: 700; cursor: pointer; margin: 0; transition: .15s;
+}
+.img-add-btn:hover { border-color: var(--brand); background: #fff3df; }
+.img-preview { display: flex; flex-wrap: wrap; gap: 8px; }
+.img-preview:empty { display: none; }
+.img-thumb { position: relative; width: 78px; height: 78px; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); background: #eee; }
+.img-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.img-thumb .img-del {
+  position: absolute; top: 3px; right: 3px; width: 20px; height: 20px; border-radius: 50%;
+  border: none; background: rgba(0,0,0,.62); color: #fff; font-size: 14px; line-height: 1;
+  cursor: pointer; padding: 0; display: flex; align-items: center; justify-content: center;
+}
+.post-images { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; margin-top: 14px; }
+.post-img { display: block; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); background: #f1ece0; aspect-ratio: 1 / 1; }
+.post-img img { width: 100%; height: 100%; object-fit: cover; display: block; transition: .2s; }
+.post-img:hover img { transform: scale(1.04); }
 .title-badge {
   display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px;
   background: linear-gradient(135deg, #ffe0a3, #f0b24a); color: #5a3a06; margin-left: 4px;

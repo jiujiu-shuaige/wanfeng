@@ -265,7 +265,8 @@
           id: t.id, title: t.title, excerpt: t.content.slice(0, 140), tag: t.tag, nickname: t.nickname,
           author_title: au.title, author_role: au.role,
           pinned: t.pinned || 0, featured: t.featured || 0, created_at: t.created_at,
-          reply_count: replyCount(db, t.id), like_count: likeCount(db, t.id)
+          reply_count: replyCount(db, t.id), like_count: likeCount(db, t.id),
+          image_count: (t.images || []).length
         };
       });
       return { list: slice, total: total, page: page, limit: limit, hasMore: (page - 1) * limit + slice.length < total };
@@ -281,6 +282,7 @@
       var tau = titleOf(db, t.user_id);
       thread.author_title = tau.title;
       thread.author_role = tau.role;
+      thread.images = (t.images || []).map(function (src, i) { return { id: i + 1, url: src }; });
       thread.like_count = likeCount(db, id);
       thread.liked = db.likes.some(function (l) { return l.thread_id === id && l.ip_hash === IPH; });
       var reps = db.replies.filter(function (r) { return r.thread_id === id && r.status === 'visible'; }).map(function (r) {
@@ -295,8 +297,16 @@
       if (ban) fail(banMessage(ban), 403);
       var title = clean(body.title);
       var content = clean(body.content);
+      var imgsIn = (body.images == null) ? [] : body.images;
+      if (!Array.isArray(imgsIn)) fail('图片格式不对');
+      if (imgsIn.length > 9) fail('一个帖子最多只能加 9 张图片');
+      for (var ii = 0; ii < imgsIn.length; ii++) {
+        var sImg = String(imgsIn[ii] || '');
+        if (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(sImg)) fail('有图片格式不支持（只支持 jpg / png / webp）');
+        if (sImg.length > 720000) fail('有图片太大了（单张处理后不能超过约 500KB）');
+      }
       if (title.length < 2 || title.length > 60) fail('标题要 2～60 个字');
-      if (!content) fail('内容不能为空');
+      if (!content && !imgsIn.length) fail('内容不能为空');
       if (content.length > 2000) fail('内容最多 2000 字');
       if (containsLink(title) || containsLink(content)) fail('内容里不能带网址链接');
       if (BANNED.some(function (w) { return (title + content).indexOf(w) !== -1; })) fail('内容包含不允许的词，请修改后再发');
@@ -306,7 +316,7 @@
       var nt = {
         id: db.seq.thread++, title: title, content: content, tag: TAGS.indexOf(clean(body.tag)) !== -1 ? clean(body.tag) : '闲聊',
         nickname: puser.username, user_id: puser.id, ip_hash: IPH, status: pending ? 'pending' : 'visible',
-        pinned: 0, featured: 0, created_at: nowIso()
+        pinned: 0, featured: 0, created_at: nowIso(), images: imgsIn.slice()
       };
       db.threads.push(nt);
       save(db);
@@ -392,6 +402,44 @@
 
     // ---------- 管理 ----------
     if (p.indexOf('/api/admin/') === 0) checkAdmin(db, opt);
+
+    if (method === 'GET' && p === '/api/admin/users') {
+      var ulist = (db.users || []).map(function (u) {
+        var dvs = (db.devices || []).filter(function (d) { return d.user_id === u.id; }).sort(function (a, b) { return String(b.last_seen).localeCompare(String(a.last_seen)); });
+        return {
+          id: u.id, username: u.username, role: u.role || 'user', title: u.title || '', created_at: u.created_at,
+          thread_count: (db.threads || []).filter(function (t) { return t.user_id === u.id; }).length,
+          reply_count: (db.replies || []).filter(function (r) { return r.user_id === u.id && r.status === 'visible'; }).length,
+          device_count: dvs.length,
+          last_seen: dvs.length ? dvs[0].last_seen : null,
+          last_device: dvs.length ? dvs[0].label : null
+        };
+      });
+      return { list: ulist };
+    }
+    var umm = p.match(/^\/api\/admin\/user\/(\d+)\/role$/);
+    if (method === 'POST' && umm) {
+      var uidR = parseInt(umm[1], 10);
+      var roleV = clean(body.role);
+      if (['admin', 'user'].indexOf(roleV) === -1) fail('参数不对', 400);
+      var tu = (db.users || []).find(function (x) { return x.id === uidR; });
+      if (!tu) fail('账号不存在', 404);
+      var meU = currentUser(db, opt);
+      if (roleV === 'user' && meU && meU.id === uidR) fail('不能取消自己的管理员身份', 400);
+      tu.role = roleV;
+      if (roleV === 'user') tu.title = '';
+      save(db);
+      return { ok: true };
+    }
+    var umt = p.match(/^\/api\/admin\/user\/(\d+)\/title$/);
+    if (method === 'POST' && umt) {
+      var uidT = parseInt(umt[1], 10);
+      var ttu = (db.users || []).find(function (x) { return x.id === uidT; });
+      if (!ttu) fail('账号不存在', 404);
+      ttu.title = clean(body.title).slice(0, 12);
+      save(db);
+      return { ok: true };
+    }
 
     if (method === 'GET' && p === '/api/admin/devices') {
       var cd = (opt && opt.deviceId) || 'demo-device';

@@ -48,7 +48,8 @@ const api = {
                   COALESCE(u.title, '') AS author_title, COALESCE(u.role, 'user') AS author_role,
                   t.pinned, t.featured, t.created_at,
                   (SELECT COUNT(*) FROM replies r WHERE r.thread_id = t.id AND r.status = 'visible') AS reply_count,
-                  (SELECT COUNT(*) FROM likes l WHERE l.thread_id = t.id) AS like_count
+                  (SELECT COUNT(*) FROM likes l WHERE l.thread_id = t.id) AS like_count,
+                  (SELECT COUNT(*) FROM images i WHERE i.thread_id = t.id) AS image_count
            FROM threads t LEFT JOIN users u ON u.id = t.user_id WHERE ${where}
            ORDER BY t.pinned DESC, t.id DESC LIMIT ? OFFSET ?`
         ).bind(...binds, limit, offset).all();
@@ -80,6 +81,8 @@ const api = {
         delete thread.user_id;
         thread.like_count = (likeCount && likeCount.c) || 0;
         thread.liked = !!liked;
+        const imgRows = await env.DB.prepare('SELECT id FROM images WHERE thread_id = ? ORDER BY id ASC').bind(id).all();
+        thread.images = (imgRows.results || []).map(function (x) { return { id: x.id, url: '/api/images/' + x.id }; });
         return json({ thread, replies: replies.results || [] }, 200, h);
       }
 
@@ -95,7 +98,10 @@ const api = {
         const tag = TAGS.includes(clean(body.tag)) ? clean(body.tag) : '闲聊';
         const nickname = user.username;
 
-        const err = validatePost(title, content);
+        const imgs = parseImages(body.images);
+        if (imgs.error) return json({ error: imgs.error }, 400, h);
+
+        const err = validatePost(title, content || (imgs.list.length ? '（图片）' : ''));
         if (err) return json({ error: err }, 400, h);
         if (findBanned(title + '\n' + content, env)) return json({ error: '内容包含不允许的词，请修改后再发' }, 400, h);
 
@@ -108,7 +114,12 @@ const api = {
         const res = await env.DB.prepare(
           'INSERT INTO threads (title, content, tag, nickname, ip_hash, status, created_at, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
         ).bind(title, content, tag, nickname, iph, status, now, user.id).run();
-        return json({ ok: true, id: res.meta.last_row_id, nickname, pending }, 201, h);
+        const newId = res.meta.last_row_id;
+        for (let i = 0; i < imgs.list.length; i++) {
+          await env.DB.prepare('INSERT INTO images (thread_id, user_id, mime, data, created_at) VALUES (?, ?, ?, ?, ?)')
+            .bind(newId, user.id, imgs.list[i].mime, imgs.list[i].b64, now).run();
+        }
+        return json({ ok: true, id: newId, nickname, pending, imageCount: imgs.list.length }, 201, h);
       }
 
       m = path.match(/^\/api\/posts\/(\d+)\/replies$/);
@@ -290,6 +301,27 @@ const api = {
         return json({ list: rows.results || [] }, 200, h);
       }
 
+      // ---------- 帖子图片 ----------
+      let im = path.match(/^\/api\/images\/(\d+)$/);
+      if (request.method === 'GET' && im) {
+        const imgId = parseInt(im[1], 10);
+        const row = await env.DB.prepare(
+          "SELECT i.mime, i.data FROM images i JOIN threads t ON t.id = i.thread_id WHERE i.id = ? AND t.status = 'visible'"
+        ).bind(imgId).first();
+        if (!row) return new Response(JSON.stringify({ error: '图片不存在' }), { status: 404, headers: Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, h) });
+        const bin = atob(row.data);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return new Response(bytes, {
+          status: 200,
+          headers: {
+            'Content-Type': row.mime || 'image/jpeg',
+            'Cache-Control': 'public, max-age=31536000, immutable',
+            'Access-Control-Allow-Origin': h['Access-Control-Allow-Origin'] || '*'
+          }
+        });
+      }
+
       // ---------- 我的登录设备 ----------
       if (request.method === 'GET' && path === '/api/me/devices') {
         const user = await getAuthUser(request, env);
@@ -439,6 +471,46 @@ const api = {
         return json({ ok: true }, 200, h);
       }
 
+      // ----- 账号管理 -----
+      if (request.method === 'GET' && path === '/api/admin/users') {
+        const rows = await env.DB.prepare(
+          `SELECT u.id, u.username, u.role, u.title, u.created_at,
+                  (SELECT COUNT(*) FROM threads t WHERE t.user_id = u.id) AS thread_count,
+                  (SELECT COUNT(*) FROM replies r WHERE r.user_id = u.id AND r.status = 'visible') AS reply_count,
+                  (SELECT COUNT(*) FROM devices d WHERE d.user_id = u.id) AS device_count,
+                  (SELECT MAX(d.last_seen) FROM devices d WHERE d.user_id = u.id) AS last_seen,
+                  (SELECT d.label FROM devices d WHERE d.user_id = u.id ORDER BY d.last_seen DESC LIMIT 1) AS last_device
+           FROM users u ORDER BY u.id ASC LIMIT 500`
+        ).all();
+        return json({ list: rows.results || [] }, 200, h);
+      }
+
+      let um = path.match(/^\/api\/admin\/user\/(\d+)\/role$/);
+      if (request.method === 'POST' && um) {
+        const uid = parseInt(um[1], 10);
+        const body = await readJson(request);
+        const role = clean(body.role);
+        if (!['admin', 'user'].includes(role)) return json({ error: '参数不对' }, 400, h);
+        const target = await env.DB.prepare('SELECT id, role FROM users WHERE id = ?').bind(uid).first();
+        if (!target) return json({ error: '账号不存在' }, 404, h);
+        const me = await getAuthUser(request, env);
+        if (role === 'user' && me && me.id === uid) return json({ error: '不能取消自己的管理员身份' }, 400, h);
+        await env.DB.prepare('UPDATE users SET role = ? WHERE id = ?').bind(role, uid).run();
+        if (role === 'user') await env.DB.prepare("UPDATE users SET title = '' WHERE id = ?").bind(uid).run();
+        return json({ ok: true }, 200, h);
+      }
+
+      um = path.match(/^\/api\/admin\/user\/(\d+)\/title$/);
+      if (request.method === 'POST' && um) {
+        const uid = parseInt(um[1], 10);
+        const body = await readJson(request);
+        const title = clean(body.title).slice(0, 12);
+        const target = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(uid).first();
+        if (!target) return json({ error: '账号不存在' }, 404, h);
+        await env.DB.prepare('UPDATE users SET title = ? WHERE id = ?').bind(title, uid).run();
+        return json({ ok: true }, 200, h);
+      }
+
       // ----- 管理员指定设备 -----
       if (request.method === 'GET' && path === '/api/admin/devices') {
         const dev = getDevice(request, iph);
@@ -545,6 +617,22 @@ function validatePost(title, content) {
 
 function containsLink(text) {
   return /(https?:\/\/|www\.)/i.test(text);
+}
+
+// 解析帖子图片：data:image/(jpeg|png|webp);base64,... 最多 9 张，每张 base64 不超过 720000 字符
+function parseImages(arr) {
+  if (arr == null) return { list: [] };
+  if (!Array.isArray(arr)) return { error: '图片格式不对', list: [] };
+  if (arr.length > 9) return { error: '一个帖子最多只能加 9 张图片', list: [] };
+  const list = [];
+  for (let i = 0; i < arr.length; i++) {
+    const s = String(arr[i] == null ? '' : arr[i]);
+    const m = s.match(/^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/);
+    if (!m) return { error: '有图片格式不支持（只支持 jpg / png / webp）', list: [] };
+    if (m[2].length > 720000) return { error: '有图片太大了（单张处理后不能超过约 500KB）', list: [] };
+    list.push({ mime: 'image/' + m[1], b64: m[2] });
+  }
+  return { list: list };
 }
 
 function findBanned(text, env) {

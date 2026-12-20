@@ -61,6 +61,12 @@
       </div>
 
       <div class="admin-box">
+        <h3>👥 账号管理 <span class="badge" id="userCount" hidden></span></h3>
+        <div class="snapshot" style="margin-bottom:6px">网站上所有注册账号。可以改头衔、设/取消管理员。</div>
+        <div id="users"><div class="loading" style="padding:14px 0">加载中…</div></div>
+      </div>
+
+      <div class="admin-box">
         <h3>📱 管理员设备 <span class="snapshot" id="curDevice"></span></h3>
         <div class="snapshot" style="margin-bottom:6px">管理员账号只能在「已授权设备」上登录；其他设备登录会被拒绝，可在下方列表里授权。</div>
         <div id="adminDevices"><div class="loading" style="padding:14px 0">加载中…</div></div>
@@ -106,6 +112,7 @@
       var threadsEl = document.getElementById('threads');
       var bansEl = document.getElementById('bans');
       var adminDevicesEl = document.getElementById('adminDevices');
+      var usersEl = document.getElementById('users');
       var replyBox = document.getElementById('replyBox');
       var replyTitle = document.getElementById('replyTitle');
       var replyList = document.getElementById('replyList');
@@ -275,8 +282,37 @@
         }
       }
 
+      async function loadUsers() {
+        try {
+          var data = await adminApi('/api/admin/users');
+          var list = data.list || [];
+          var badge = document.getElementById('userCount');
+          badge.hidden = false;
+          badge.textContent = list.length + ' 个账号';
+          if (!list.length) { usersEl.innerHTML = '<div class="empty" style="padding:14px 0">还没有账号</div>'; return; }
+          usersEl.innerHTML = list.map(function (u) {
+            var isAdmin = u.role === 'admin';
+            return '<div class="admin-row">' +
+              '<div class="grow"><b>#' + u.id + ' ' + WF.esc(u.username) + '</b>' +
+                (u.title ? '<span class="title-badge">' + WF.esc(u.title) + '</span>' : '') +
+                (isAdmin ? ' <span class="st visible">管理员</span>' : '') +
+                '<div class="snapshot">加入于 ' + WF.esc(WF.fmtTime(u.created_at)) + ' · 帖子 ' + (u.thread_count || 0) + ' · 回复 ' + (u.reply_count || 0) +
+                ' · 设备 ' + (u.device_count || 0) + (u.last_seen ? ' · 最近登录 ' + WF.esc(u.last_device || '') + ' ' + WF.esc(WF.fmtTime(u.last_seen)) : ' · 还没登录记录') +
+                '</div></div>' +
+              '<div class="ops">' +
+                '<button class="btn small" data-act="editTitle" data-id="' + u.id + '" data-title="' + WF.esc(u.title || '') + '">改头衔</button>' +
+                (isAdmin
+                  ? '<button class="btn small danger" data-act="setRole" data-id="' + u.id + '" data-role="user">取消管理员</button>'
+                  : '<button class="btn small" data-act="setRole" data-id="' + u.id + '" data-role="admin">设为管理员</button>') +
+              '</div></div>';
+          }).join('');
+        } catch (e) {
+          usersEl.innerHTML = '<div class="empty" style="padding:14px 0">' + WF.esc(e.message) + '</div>';
+        }
+      }
+
       async function refreshAll() {
-        await Promise.all([loadSettings(), loadBans(), loadAdminDevices(), loadReports(), loadThreads()]);
+        await Promise.all([loadSettings(), loadBans(), loadUsers(), loadAdminDevices(), loadReports(), loadThreads()]);
         if (openThreadId) await loadReplies(openThreadId);
       }
 
@@ -324,6 +360,16 @@
             await refreshAll();
           } else if (act === 'unban') {
             await adminApi('/api/admin/ban/' + btn.getAttribute('data-id') + '/remove', 'POST');
+            await refreshAll();
+          } else if (act === 'editTitle') {
+            var newTitle = prompt('给这个账号设置头衔（最多 12 个字，留空 = 不显示）：', btn.getAttribute('data-title') || '');
+            if (newTitle === null) return;
+            await adminApi('/api/admin/user/' + btn.getAttribute('data-id') + '/title', 'POST', { title: newTitle.trim().slice(0, 12) });
+            await refreshAll();
+          } else if (act === 'setRole') {
+            var roleTo = btn.getAttribute('data-role');
+            if (roleTo === 'user' && !confirm('确定取消这个账号的管理员身份吗？')) return;
+            await adminApi('/api/admin/user/' + btn.getAttribute('data-id') + '/role', 'POST', { role: roleTo });
             await refreshAll();
           } else if (act === 'allowDevice') {
             await adminApi('/api/admin/devices/add', 'POST', { deviceId: btn.getAttribute('data-did'), label: btn.getAttribute('data-label') });

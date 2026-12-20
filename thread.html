@@ -78,6 +78,7 @@
             '</div>' +
             '<h2>' + badges + WF.esc(t.title) + '</h2>' +
             '<div class="body">' + WF.esc(t.content) + '</div>' +
+            '<div class="post-images" id="postImages"></div>' +
             '<div class="actions">' +
               '<button class="btn small like-btn' + (t.liked ? ' liked' : '') + '" id="likeBtn">' + (t.liked ? '❤️ 已赞 ' : '👍 赞 ') + '<span id="likeCount">' + (t.like_count || 0) + '</span></button>' +
               '<button class="link-btn" id="reportThread">举报</button>' +
@@ -101,6 +102,27 @@
           '</div>';
 
         contentEl.innerHTML = html;
+
+        // 帖子图片
+        var imgWrap = document.getElementById('postImages');
+        var imgs = t.images || [];
+        if (imgs.length && imgWrap) {
+          imgs.forEach(function (item) {
+            var a = document.createElement('a');
+            a.href = item.url;
+            a.target = '_blank';
+            a.rel = 'noopener';
+            a.className = 'post-img';
+            var img = document.createElement('img');
+            img.src = item.url;
+            img.loading = 'lazy';
+            img.alt = '帖子图片';
+            a.appendChild(img);
+            imgWrap.appendChild(a);
+          });
+        } else if (imgWrap) {
+          imgWrap.remove();
+        }
 
         // 楼层索引：id → {floor, nickname}
         var map = {};

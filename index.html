@@ -76,6 +76,15 @@
         <span class="counter" id="fCounter">0 / 2000</span>
         <span class="form-msg" id="fMsg"></span>
       </div>
+
+      <label>图片 <span class="opt">（选填，最多 9 张；自动压缩，单张处理后约 ≤ 500KB）</span></label>
+      <div class="img-picker">
+        <label class="img-add-btn" for="fImages">＋ 添加图片</label>
+        <input type="file" id="fImages" accept="image/*" multiple hidden>
+        <span class="counter" id="imgCount">0 / 9</span>
+      </div>
+      <div class="img-preview" id="imgPreview"></div>
+
       <div class="form-foot">
         <span></span>
         <button class="btn primary" id="fSubmit">发布</button>
@@ -138,6 +147,7 @@
               '<span class="tag-pill">' + WF.esc(p.tag) + '</span>' +
               '<span>' + WF.esc(p.nickname) + (p.author_title ? '<span class="title-badge">' + WF.esc(p.author_title) + '</span>' : '') + '</span>' +
               '<span>' + WF.esc(WF.fmtTime(p.created_at)) + '</span>' +
+              (p.image_count ? '<span>🖼 ' + p.image_count + '</span>' : '') +
               '<span class="likes">👍 ' + (p.like_count || 0) + '</span>' +
               '<span class="replies">💬 ' + (p.reply_count || 0) + '</span>' +
             '</div>';
@@ -237,21 +247,103 @@
         if (fContent.value.length > 2000) fCounter.style.color = '#b23a2e'; else fCounter.style.color = '';
       });
 
+      // ===== 图片选择与压缩（最多 9 张）=====
+      var MAX_IMAGES = 9;
+      var selectedImages = [];
+      var fImages = document.getElementById('fImages');
+      var imgPreview = document.getElementById('imgPreview');
+      var imgCount = document.getElementById('imgCount');
+
+      function renderImgPreview() {
+        imgCount.textContent = selectedImages.length + ' / ' + MAX_IMAGES;
+        imgPreview.innerHTML = '';
+        selectedImages.forEach(function (src, idx) {
+          var d = document.createElement('div');
+          d.className = 'img-thumb';
+          d.innerHTML = '<img src="' + src + '" alt=""><button type="button" class="img-del" data-idx="' + idx + '">×</button>';
+          imgPreview.appendChild(d);
+        });
+        imgPreview.querySelectorAll('.img-del').forEach(function (b) {
+          b.addEventListener('click', function () {
+            selectedImages.splice(parseInt(b.getAttribute('data-idx'), 10), 1);
+            renderImgPreview();
+          });
+        });
+      }
+
+      function compressImage(file) {
+        return new Promise(function (resolve, reject) {
+          var url = URL.createObjectURL(file);
+          var img = new Image();
+          img.onload = function () {
+            try {
+              var maxSide = 1280;
+              var w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+              var scale = Math.min(1, maxSide / Math.max(w, h));
+              var cw = Math.max(1, Math.round(w * scale)), ch = Math.max(1, Math.round(h * scale));
+              var canvas = document.createElement('canvas');
+              canvas.width = cw; canvas.height = ch;
+              var ctx = canvas.getContext('2d');
+              ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cw, ch);
+              ctx.drawImage(img, 0, 0, cw, ch);
+              var q = 0.82, data = canvas.toDataURL('image/jpeg', q);
+              while (data.length > 680000 && q > 0.45) { q -= 0.12; data = canvas.toDataURL('image/jpeg', q); }
+              if (data.length > 680000) {
+                canvas.width = Math.max(1, Math.round(cw * 0.72));
+                canvas.height = Math.max(1, Math.round(ch * 0.72));
+                ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                data = canvas.toDataURL('image/jpeg', 0.7);
+              }
+              URL.revokeObjectURL(url);
+              if (data.length > 720000) reject(new Error('图片太大，压缩后仍超过限制（约 500KB）'));
+              else resolve(data);
+            } catch (e) { URL.revokeObjectURL(url); reject(e); }
+          };
+          img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('图片读取失败')); };
+          img.src = url;
+        });
+      }
+
+      fImages.addEventListener('change', async function () {
+        var files = Array.prototype.slice.call(fImages.files || []);
+        fImages.value = '';
+        for (var i = 0; i < files.length; i++) {
+          if (selectedImages.length >= MAX_IMAGES) {
+            fMsg.textContent = '最多只能加 ' + MAX_IMAGES + ' 张图片';
+            fMsg.className = 'form-msg err';
+            break;
+          }
+          try {
+            fMsg.textContent = '正在压缩图片…';
+            fMsg.className = 'form-msg';
+            var data = await compressImage(files[i]);
+            selectedImages.push(data);
+            renderImgPreview();
+          } catch (err) {
+            fMsg.textContent = err.message;
+            fMsg.className = 'form-msg err';
+          }
+        }
+        if (selectedImages.length) { fMsg.textContent = ''; fMsg.className = 'form-msg'; }
+      });
+
       fSubmit.addEventListener('click', async function () {
         fMsg.textContent = '';
         fMsg.className = 'form-msg';
         var title = fTitle.value.trim();
         var content = fContent.value.trim();
         if (title.length < 2) { fMsg.textContent = '标题至少 2 个字'; fMsg.className = 'form-msg err'; return; }
-        if (!content) { fMsg.textContent = '内容不能为空'; fMsg.className = 'form-msg err'; return; }
+        if (!content && !selectedImages.length) { fMsg.textContent = '内容和图片至少填一样'; fMsg.className = 'form-msg err'; return; }
         if (content.length > 2000) { fMsg.textContent = '内容最多 2000 字'; fMsg.className = 'form-msg err'; return; }
+        if (selectedImages.length > MAX_IMAGES) { fMsg.textContent = '最多只能加 ' + MAX_IMAGES + ' 张图片'; fMsg.className = 'form-msg err'; return; }
 
         fSubmit.disabled = true;
         fSubmit.textContent = '发布中…';
         try {
           var res = await WF.api('/api/posts', {
             method: 'POST',
-            body: { title: title, content: content, tag: fTag.value }
+            body: { title: title, content: content, tag: fTag.value, images: selectedImages }
           });
           if (res.pending) {
             fMsg.textContent = '已提交！站长审核通过后才会显示在首页。';
@@ -259,6 +351,8 @@
             fTitle.value = '';
             fContent.value = '';
             fCounter.textContent = '0 / 2000';
+            selectedImages = [];
+            renderImgPreview();
             fSubmit.disabled = false;
             fSubmit.textContent = '发布';
             reload();

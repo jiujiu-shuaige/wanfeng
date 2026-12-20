@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>登录 / 注册 · 晚风信箱</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="topbar">
+    <div class="inner">
+      <a class="brand" href="index.html">
+        <div class="moon"></div>
+        <div>
+          <h1 data-site-name>晚风信箱</h1>
+          <div class="sub" data-site-slogan>校园贴吧 · 匿名发帖 · 自由回复</div>
+        </div>
+      </a>
+      <nav class="nav">
+        <a href="index.html">首页</a>
+        <a href="admin.html">管理</a>
+        <div class="auth-box" data-auth-box></div>
+      </nav>
+    </div>
+  </div>
+
+  <div class="wrap">
+    <div class="demo-banner" id="demoBanner" hidden>🧪 <b>演示模式</b>：账号只存在这个浏览器里。</div>
+
+    <div class="auth-card">
+      <div class="auth-tabs">
+        <button class="auth-tab active" id="tabLogin" data-tab="login">登录</button>
+        <button class="auth-tab" id="tabRegister" data-tab="register">注册新账号</button>
+      </div>
+
+      <!-- 登录 -->
+      <form id="loginForm" autocomplete="on">
+        <label for="lUser">用户名</label>
+        <input type="text" id="lUser" maxlength="16" placeholder="输入你的用户名" autocomplete="username">
+        <label for="lPass">密码</label>
+        <input type="password" id="lPass" maxlength="64" placeholder="输入密码" autocomplete="current-password">
+        <div class="turnstile-row" id="lTurnstileRow" hidden>
+          <div class="cf-turnstile" id="lTurnstile" data-theme="light" data-language="zh-cn"></div>
+        </div>
+        <div class="form-foot">
+          <span class="form-msg" id="lMsg"></span>
+          <button class="btn primary" type="submit" id="lSubmit">登录</button>
+        </div>
+      </form>
+
+      <!-- 注册 -->
+      <form id="registerForm" hidden autocomplete="on">
+        <label for="rUser">用户名 <span class="opt">（2～16 位，中文/字母/数字/下划线）</span></label>
+        <input type="text" id="rUser" maxlength="16" placeholder="给自己起个名字" autocomplete="username">
+        <label for="rPass">密码 <span class="opt">（6～64 位）</span></label>
+        <input type="password" id="rPass" maxlength="64" placeholder="设置密码" autocomplete="new-password">
+        <label for="rPass2">确认密码</label>
+        <input type="password" id="rPass2" maxlength="64" placeholder="再输一遍密码" autocomplete="new-password">
+        <div class="turnstile-row" id="rTurnstileRow" hidden>
+          <div class="cf-turnstile" id="rTurnstile" data-theme="light" data-language="zh-cn"></div>
+        </div>
+        <div class="form-foot">
+          <span class="form-msg" id="rMsg"></span>
+          <button class="btn primary" type="submit" id="rSubmit">注册并登录</button>
+        </div>
+      </form>
+
+      <p class="auth-note">登录后就可以发帖、回复、管理自己的帖子 · 密码只保存加密后的结果</p>
+    </div>
+
+    <footer>
+      <div>© <span id="year"></span> <span data-site-name>晚风信箱</span></div>
+    </footer>
+  </div>
+
+  <script src="config.js"></script>
+  <script src="demo.js"></script>
+  <script src="api.js"></script>
+  <script>
+    (function () {
+      WF.applySite();
+      if (WF.isDemo()) document.getElementById('demoBanner').hidden = false;
+
+      // ===== 人机验证（Turnstile，可选；config.js 里填了 Site Key 才启用）=====
+      var tsKey = ((window.CONFIG && window.CONFIG.turnstileSiteKey) || '').trim();
+      var useTurnstile = !!tsKey && !WF.isDemo();
+      if (useTurnstile) {
+        document.getElementById('lTurnstileRow').hidden = false;
+        document.getElementById('rTurnstileRow').hidden = false;
+        document.getElementById('lTurnstile').setAttribute('data-sitekey', tsKey);
+        document.getElementById('rTurnstile').setAttribute('data-sitekey', tsKey);
+        var tsScript = document.createElement('script');
+        tsScript.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js';
+        tsScript.async = true; tsScript.defer = true;
+        document.head.appendChild(tsScript);
+      }
+      function tsToken(form) {
+        if (!useTurnstile) return '';
+        var el = form.querySelector('[name="cf-turnstile-response"]');
+        return el ? el.value : '';
+      }
+      function tsReset() {
+        if (useTurnstile && window.turnstile) { try { window.turnstile.reset(); } catch (e) {} }
+      }
+
+      var next = WF.safeNext(WF.param('next'));
+      var tabLogin = document.getElementById('tabLogin');
+      var tabRegister = document.getElementById('tabRegister');
+      var loginForm = document.getElementById('loginForm');
+      var registerForm = document.getElementById('registerForm');
+
+      function switchTab(tab) {
+        var isLogin = tab === 'login';
+        tabLogin.classList.toggle('active', isLogin);
+        tabRegister.classList.toggle('active', !isLogin);
+        loginForm.hidden = !isLogin;
+        registerForm.hidden = isLogin;
+      }
+      tabLogin.addEventListener('click', function () { switchTab('login'); });
+      tabRegister.addEventListener('click', function () { switchTab('register'); });
+      if (location.hash === '#register') switchTab('register');
+
+      function goAfterLogin() {
+        location.href = next === 'index.html' ? 'me.html' : next;
+      }
+
+      // 已登录就直接跳走
+      if (WF.getToken()) {
+        WF.getMe().then(function (me) { if (me && me.user) goAfterLogin(); });
+      }
+
+      loginForm.addEventListener('submit', async function (e) {
+        e.preventDefault();
+        var msg = document.getElementById('lMsg');
+        var btn = document.getElementById('lSubmit');
+        msg.textContent = '';
+        msg.className = 'form-msg';
+        var username = document.getElementById('lUser').value.trim();
+        var password = document.getElementById('lPass').value;
+        if (!username || !password) { msg.textContent = '用户名和密码都要填'; msg.className = 'form-msg err'; return; }
+        var tt = tsToken(loginForm);
+        if (useTurnstile && !tt) { msg.textContent = '请先完成上方的人机验证'; msg.className = 'form-msg err'; return; }
+        btn.disabled = true; btn.textContent = '登录中…';
+        try {
+          var res = await WF.api('/api/auth/login', { method: 'POST', body: { username: username, password: password, turnstileToken: tt } });
+          WF.setToken(res.token);
+          goAfterLogin();
+        } catch (err) {
+          tsReset();
+          msg.textContent = err.message;
+          msg.className = 'form-msg err';
+          btn.disabled = false; btn.textContent = '登录';
+        }
+      });
+
+      registerForm.addEventListener('submit', async function (e) {
+        e.preventDefault();
+        var msg = document.getElementById('rMsg');
+        var btn = document.getElementById('rSubmit');
+        msg.textContent = '';
+        msg.className = 'form-msg';
+        var username = document.getElementById('rUser').value.trim();
+        var password = document.getElementById('rPass').value;
+        var password2 = document.getElementById('rPass2').value;
+        if (!/^[A-Za-z0-9_\u4e00-\u9fa5]{2,16}$/.test(username)) { msg.textContent = '用户名要 2～16 位，只能用中文、字母、数字、下划线'; msg.className = 'form-msg err'; return; }
+        if (password.length < 6) { msg.textContent = '密码至少 6 位'; msg.className = 'form-msg err'; return; }
+        if (password !== password2) { msg.textContent = '两次输入的密码不一样'; msg.className = 'form-msg err'; return; }
+        var tt2 = tsToken(registerForm);
+        if (useTurnstile && !tt2) { msg.textContent = '请先完成上方的人机验证'; msg.className = 'form-msg err'; return; }
+        btn.disabled = true; btn.textContent = '注册中…';
+        try {
+          var res = await WF.api('/api/auth/register', { method: 'POST', body: { username: username, password: password, turnstileToken: tt2 } });
+          WF.setToken(res.token);
+          goAfterLogin();
+        } catch (err) {
+          tsReset();
+          msg.textContent = err.message;
+          msg.className = 'form-msg err';
+          btn.disabled = false; btn.textContent = '注册并登录';
+        }
+      });
+
+      WF.renderAuthBox();
+    })();
+  </script>
+</body>
+</html>

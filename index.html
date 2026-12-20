@@ -20,6 +20,7 @@
       <nav class="nav">
         <a href="index.html" class="on">首页</a>
         <a href="admin.html">管理</a>
+        <div class="auth-box" data-auth-box></div>
       </nav>
     </div>
   </div>
@@ -64,8 +65,8 @@
           <select id="fTag" data-site-tags></select>
         </div>
         <div>
-          <label for="fNick">昵称 <span class="opt">（选填，最多 12 字）</span></label>
-          <input type="text" id="fNick" maxlength="12" placeholder="不填就是匿名">
+          <label>发帖身份</label>
+          <div class="who-line" id="fWho">未登录</div>
         </div>
       </div>
 
@@ -195,19 +196,35 @@
       document.getElementById('searchBtn').addEventListener('click', doSearch);
       qInput.addEventListener('keydown', function (e) { if (e.key === 'Enter') doSearch(); });
 
+      // ===== 登录状态 =====
+      var currentUser = null;
+      WF.renderAuthBox().then(function (me) {
+        currentUser = me && me.user ? me.user : null;
+      });
+
       // ===== 发帖 =====
       var mask = document.getElementById('composeMask');
       var fTitle = document.getElementById('fTitle');
       var fContent = document.getElementById('fContent');
-      var fNick = document.getElementById('fNick');
       var fTag = document.getElementById('fTag');
       var fMsg = document.getElementById('fMsg');
       var fCounter = document.getElementById('fCounter');
       var fSubmit = document.getElementById('fSubmit');
+      var fWho = document.getElementById('fWho');
 
-      fNick.value = WF.getNickname();
-
-      function openCompose() { mask.classList.add('open'); fMsg.textContent = ''; fMsg.className = 'form-msg'; fTitle.focus(); }
+      async function openCompose() {
+        var me = await WF.getMe();
+        currentUser = me && me.user ? me.user : null;
+        if (!currentUser) {
+          location.href = 'login.html?next=' + encodeURIComponent('index.html');
+          return;
+        }
+        fWho.textContent = '👤 ' + currentUser.username;
+        mask.classList.add('open');
+        fMsg.textContent = '';
+        fMsg.className = 'form-msg';
+        fTitle.focus();
+      }
       function closeCompose() { mask.classList.remove('open'); }
 
       document.getElementById('openCompose').addEventListener('click', openCompose);
@@ -234,9 +251,8 @@
         try {
           var res = await WF.api('/api/posts', {
             method: 'POST',
-            body: { title: title, content: content, tag: fTag.value, nickname: fNick.value.trim() }
+            body: { title: title, content: content, tag: fTag.value }
           });
-          WF.setNickname(fNick.value.trim());
           if (res.pending) {
             fMsg.textContent = '已提交！站长审核通过后才会显示在首页。';
             fMsg.className = 'form-msg ok';
@@ -250,6 +266,10 @@
           }
           location.href = 'thread.html?id=' + encodeURIComponent(res.id);
         } catch (e) {
+          if (e.status === 401) {
+            location.href = 'login.html?next=' + encodeURIComponent('index.html');
+            return;
+          }
           fMsg.textContent = e.message;
           fMsg.className = 'form-msg err';
           fSubmit.disabled = false;

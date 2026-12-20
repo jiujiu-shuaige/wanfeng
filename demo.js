@@ -34,9 +34,18 @@
         { thread_id: 2, ip_hash: 'other1', created_at: isoAgo(3600000) },
         { thread_id: 3, ip_hash: 'other1', created_at: isoAgo(3600000) }
       ],
+      users: [],
+      sessions: {},
       settings: { review_mode: 'off' },
-      seq: { thread: 4, reply: 6, report: 1, ban: 1 }
+      seq: { thread: 4, reply: 6, report: 1, ban: 1, user: 1 }
     };
+  }
+
+  function currentUser(db, opt) {
+    var t = (opt && opt.sessionToken) || '';
+    var uid = t && db.sessions ? db.sessions[t] : null;
+    if (!uid) return null;
+    return (db.users || []).find(function (u) { return u.id === uid; }) || null;
   }
 
   function load() {
@@ -93,8 +102,35 @@
     return db.likes.filter(function (l) { return l.thread_id === tid; }).length;
   }
 
-  function checkAdmin(opt) {
-    if (!opt || opt.adminToken !== ADMIN) fail('管理员口令不对', 401);
+  function containsLink(text) {
+    return /(https?:\/\/|www\.)/i.test(text);
+  }
+
+  // 管理员口令验证：同一身份连续错 5 次，暂停 10 分钟
+  function checkAdmin(db, opt) {
+    var now = nowIso();
+    if (!db.security) db.security = { fails: 0, until: null };
+    var sec = db.security;
+    if (sec.until && sec.until > now) {
+      var mins = Math.max(1, Math.ceil((new Date(sec.until).getTime() - Date.now()) / 60000));
+      fail('口令错误次数过多，已暂停登录，请 ' + mins + ' 分钟后再试', 429);
+    }
+    if (opt && opt.adminToken === ADMIN) {
+      sec.fails = 0;
+      sec.until = null;
+      save(db);
+      return;
+    }
+    if (sec.until && sec.until <= now) { sec.fails = 0; sec.until = null; }
+    sec.fails = (sec.fails || 0) + 1;
+    if (sec.fails >= 5) {
+      sec.until = new Date(Date.now() + 10 * 60000).toISOString();
+      sec.fails = 0;
+      save(db);
+      fail('口令连续错误 5 次，已暂停登录 10 分钟', 429);
+    }
+    save(db);
+    fail('管理员口令不对（还可以试 ' + (5 - sec.fails) + ' 次）', 401);
   }
 
   async function handle(path, opt) {
@@ -108,6 +144,65 @@
 
     // ---------- 公开 ----------
     if (method === 'GET' && p === '/api/health') return { ok: true, name: '晚风信箱 API（演示模式）', version: 2 };
+
+    // ---------- 账号 ----------
+    if (method === 'POST' && p === '/api/auth/register') {
+      var rname = clean(body.username);
+      var rpwd = String(body.password == null ? '' : body.password);
+      if (!/^[A-Za-z0-9_\u4e00-\u9fa5]{2,16}$/.test(rname)) fail('用户名要 2～16 位，只能用中文、字母、数字、下划线', 400);
+      if (rpwd.length < 6 || rpwd.length > 64) fail('密码要 6～64 位', 400);
+      if ((db.users || []).some(function (u) { return u.username === rname; })) fail('这个用户名已经有人用了，换一个', 409);
+      var nu = { id: db.seq.user++, username: rname, password: rpwd, created_at: nowIso() };
+      db.users.push(nu);
+      var ntoken = 'demo_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+      db.sessions[ntoken] = nu.id;
+      save(db);
+      return { ok: true, token: ntoken, user: { id: nu.id, username: nu.username, created_at: nu.created_at } };
+    }
+
+    if (method === 'POST' && p === '/api/auth/login') {
+      var lname = clean(body.username);
+      var lpwd = String(body.password == null ? '' : body.password);
+      if (!db.ulock) db.ulock = { fails: 0, until: null };
+      if (db.ulock.until && db.ulock.until > nowIso()) fail('密码错误次数过多，请稍后再试', 429);
+      var lu = (db.users || []).find(function (u) { return u.username === lname && u.password === lpwd; });
+      if (!lu) {
+        if (db.ulock.until && db.ulock.until <= nowIso()) { db.ulock.fails = 0; db.ulock.until = null; }
+        db.ulock.fails = (db.ulock.fails || 0) + 1;
+        if (db.ulock.fails >= 10) { db.ulock.until = new Date(Date.now() + 10 * 60000).toISOString(); db.ulock.fails = 0; save(db); fail('密码错误次数过多，已暂停登录 10 分钟', 429); }
+        save(db);
+        fail('用户名或密码不对', 401);
+      }
+      db.ulock = { fails: 0, until: null };
+      var ltoken = 'demo_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+      db.sessions[ltoken] = lu.id;
+      save(db);
+      return { ok: true, token: ltoken, user: { id: lu.id, username: lu.username, created_at: lu.created_at } };
+    }
+
+    if (method === 'POST' && p === '/api/auth/logout') {
+      var ot = (opt && opt.sessionToken) || '';
+      if (ot && db.sessions[ot]) { delete db.sessions[ot]; save(db); }
+      return { ok: true };
+    }
+
+    if (method === 'GET' && p === '/api/auth/me') {
+      var mu = currentUser(db, opt);
+      if (!mu) fail('未登录', 401);
+      var myThreads = (db.threads || []).filter(function (t) { return t.user_id === mu.id; }).length;
+      var myReplies = (db.replies || []).filter(function (r) { return r.user_id === mu.id && r.status === 'visible'; }).length;
+      return { user: { id: mu.id, username: mu.username, created_at: mu.created_at }, threadCount: myThreads, replyCount: myReplies };
+    }
+
+    if (method === 'GET' && p === '/api/me/threads') {
+      var mu2 = currentUser(db, opt);
+      if (!mu2) fail('未登录', 401);
+      return {
+        list: (db.threads || []).filter(function (t) { return t.user_id === mu2.id; }).sort(function (a, b) { return b.id - a.id; }).map(function (t) {
+          return { id: t.id, title: t.title, tag: t.tag, status: t.status, created_at: t.created_at, reply_count: replyCount(db, t.id), like_count: likeCount(db, t.id) };
+        })
+      };
+    }
 
     if (method === 'GET' && p === '/api/posts') {
       var page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10) || 1);
@@ -158,11 +253,14 @@
       if (title.length < 2 || title.length > 60) fail('标题要 2～60 个字');
       if (!content) fail('内容不能为空');
       if (content.length > 2000) fail('内容最多 2000 字');
+      if (containsLink(title) || containsLink(content)) fail('内容里不能带网址链接');
       if (BANNED.some(function (w) { return (title + content).indexOf(w) !== -1; })) fail('内容包含不允许的词，请修改后再发');
+      var puser = currentUser(db, opt);
+      if (!puser) fail('请先登录再发帖', 401);
       var pending = db.settings.review_mode === 'on';
       var nt = {
         id: db.seq.thread++, title: title, content: content, tag: TAGS.indexOf(clean(body.tag)) !== -1 ? clean(body.tag) : '闲聊',
-        nickname: clean(body.nickname).slice(0, 12) || NICK, ip_hash: IPH, status: pending ? 'pending' : 'visible',
+        nickname: puser.username, user_id: puser.id, ip_hash: IPH, status: pending ? 'pending' : 'visible',
         pinned: 0, featured: 0, created_at: nowIso()
       };
       db.threads.push(nt);
@@ -180,16 +278,19 @@
       var rc = clean(body.content);
       if (!rc) fail('回复不能为空');
       if (rc.length > 500) fail('回复最多 500 字');
+      if (containsLink(rc)) fail('回复里不能带网址链接');
       if (BANNED.some(function (w) { return rc.indexOf(w) !== -1; })) fail('内容包含不允许的词，请修改后再发');
       var replyTo = parseInt(body.replyTo, 10) || null;
       if (replyTo) {
         var target = db.replies.find(function (r) { return r.id === replyTo && r.thread_id === tid && r.status === 'visible'; });
         if (!target) replyTo = null;
       }
+      var ruser = currentUser(db, opt);
+      if (!ruser) fail('请先登录再回复', 401);
       var pending2 = db.settings.review_mode === 'on';
       var nr = {
         id: db.seq.reply++, thread_id: tid, content: rc,
-        nickname: clean(body.nickname).slice(0, 12) || NICK, ip_hash: IPH, reply_to: replyTo,
+        nickname: ruser.username, user_id: ruser.id, ip_hash: IPH, reply_to: replyTo,
         status: pending2 ? 'pending' : 'visible', created_at: nowIso()
       };
       db.replies.push(nr);
@@ -211,17 +312,31 @@
     }
 
     if (method === 'POST' && p === '/api/reports') {
-      if (['thread', 'reply'].indexOf(clean(body.targetType)) === -1 || !parseInt(body.targetId, 10)) fail('参数不对');
+      var rType = clean(body.targetType);
+      var rId = parseInt(body.targetId, 10);
+      if (['thread', 'reply'].indexOf(rType) === -1 || !rId) fail('参数不对');
       db.reports.push({
-        id: db.seq.report++, target_type: clean(body.targetType), target_id: parseInt(body.targetId, 10),
+        id: db.seq.report++, target_type: rType, target_id: rId,
         reason: clean(body.reason).slice(0, 200) || '未填写原因', created_at: nowIso(), handled: 0
       });
+      // 被举报达到 3 次（未处理）→ 自动隐藏
+      var pendingReports = db.reports.filter(function (r) { return r.target_type === rType && r.target_id === rId && !r.handled; }).length;
+      var autoHidden = false;
+      if (pendingReports >= 3) {
+        if (rType === 'thread') {
+          var rt2 = db.threads.find(function (x) { return x.id === rId; });
+          if (rt2 && rt2.status === 'visible') { rt2.status = 'hidden'; autoHidden = true; }
+        } else {
+          var rr2 = db.replies.find(function (x) { return x.id === rId; });
+          if (rr2 && rr2.status === 'visible') { rr2.status = 'hidden'; autoHidden = true; }
+        }
+      }
       save(db);
-      return { ok: true };
+      return { ok: true, autoHidden: autoHidden };
     }
 
     // ---------- 管理 ----------
-    if (p.indexOf('/api/admin/') === 0) checkAdmin(opt);
+    if (p.indexOf('/api/admin/') === 0) checkAdmin(db, opt);
 
     if (method === 'GET' && p === '/api/admin/threads') {
       return {

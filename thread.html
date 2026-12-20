@@ -19,6 +19,7 @@
       <nav class="nav">
         <a href="index.html">首页</a>
         <a href="admin.html">管理</a>
+        <div class="auth-box" data-auth-box></div>
       </nav>
     </div>
   </div>
@@ -38,6 +39,8 @@
       WF.applySite();
       if (WF.isDemo()) document.getElementById('demoBanner').hidden = false;
 
+      var currentUser = null;
+      var loginUrl = 'login.html?next=' + encodeURIComponent('thread.html?id=' + WF.param('id'));
       var id = WF.param('id');
       var contentEl = document.getElementById('content');
       var replyTo = null;
@@ -87,8 +90,7 @@
           '<div class="reply-form">' +
             '<h4>✍️ 写回复</h4>' +
             '<div class="quote-chip" id="quoteChip" hidden>正在回复 <b id="quoteWho"></b> <button class="link-btn" id="quoteCancel">取消</button></div>' +
-            '<label for="rNick">昵称 <span class="opt">（选填，最多 12 字）</span></label>' +
-            '<input type="text" id="rNick" maxlength="12" placeholder="不填就是匿名" value="' + WF.esc(WF.getNickname()) + '">' +
+            '<div class="who-line" id="rWho">' + (currentUser ? '👤 以 <b>' + WF.esc(currentUser.username) + '</b> 的身份回复' : '<a class="blue-link" href="' + loginUrl + '">登录后回复</a>') + '</div>' +
             '<label for="rContent">回复内容</label>' +
             '<textarea id="rContent" rows="3" maxlength="500" placeholder="友善一点，楼下的同学也在看～"></textarea>' +
             '<div class="form-foot">' +
@@ -168,7 +170,6 @@
         var rCounter = document.getElementById('rCounter');
         var rMsg = document.getElementById('rMsg');
         var rSubmit = document.getElementById('rSubmit');
-        var rNick = document.getElementById('rNick');
 
         function resetQuote() {
           replyTo = null;
@@ -193,6 +194,7 @@
         rSubmit.addEventListener('click', async function () {
           rMsg.textContent = '';
           rMsg.className = 'form-msg';
+          if (!currentUser) { location.href = loginUrl; return; }
           var txt = rContent.value.trim();
           if (!txt) { rMsg.textContent = '回复不能为空'; rMsg.className = 'form-msg err'; return; }
           rSubmit.disabled = true;
@@ -200,13 +202,13 @@
           try {
             var res = await WF.api('/api/posts/' + id + '/replies', {
               method: 'POST',
-              body: { content: txt, nickname: rNick.value.trim(), replyTo: replyTo }
+              body: { content: txt, replyTo: replyTo }
             });
-            WF.setNickname(rNick.value.trim());
             if (res.pending) pendingMsg = '回复已提交，站长审核通过后才会显示。';
             resetQuote();
             await load();
           } catch (e) {
+            if (e.status === 401) { location.href = loginUrl; return; }
             rMsg.textContent = e.message;
             rMsg.className = 'form-msg err';
             rSubmit.disabled = false;
@@ -217,8 +219,11 @@
 
       async function load() {
         try {
+          var me = await WF.getMe();
+          currentUser = me && me.user ? me.user : null;
           var data = await WF.api('/api/posts/' + id);
           render(data);
+          WF.renderAuthBox();
         } catch (e) {
           contentEl.innerHTML = '<div class="empty">' + WF.esc(e.message) + '<br><br><a class="btn" href="index.html">返回首页</a></div>';
         }

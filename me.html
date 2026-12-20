@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>我的账号 · 晚风信箱</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="topbar">
+    <div class="inner">
+      <a class="brand" href="index.html">
+        <div class="moon"></div>
+        <div>
+          <h1 data-site-name>晚风信箱</h1>
+          <div class="sub" data-site-slogan>校园贴吧 · 匿名发帖 · 自由回复</div>
+        </div>
+      </a>
+      <nav class="nav">
+        <a href="index.html">首页</a>
+        <a href="admin.html">管理</a>
+        <div class="auth-box" data-auth-box></div>
+      </nav>
+    </div>
+  </div>
+
+  <div class="wrap">
+    <div class="demo-banner" id="demoBanner" hidden>🧪 <b>演示模式</b>：账号只存在这个浏览器里。</div>
+
+    <div id="content"><div class="loading">加载中…</div></div>
+  </div>
+
+  <script src="config.js"></script>
+  <script src="demo.js"></script>
+  <script src="api.js"></script>
+  <script>
+    (function () {
+      WF.applySite();
+      if (WF.isDemo()) document.getElementById('demoBanner').hidden = false;
+      var contentEl = document.getElementById('content');
+
+      async function load() {
+        var me = await WF.getMe();
+        if (!me || !me.user) {
+          location.href = 'login.html?next=' + encodeURIComponent('me.html');
+          return;
+        }
+        var u = me.user;
+        var threads = [];
+        try {
+          var d = await WF.api('/api/me/threads');
+          threads = d.list || [];
+        } catch (e) {}
+
+        var html = '' +
+          '<div class="profile-card">' +
+            '<div class="avatar">' + WF.esc((u.username || '?').slice(0, 1).toUpperCase()) + '</div>' +
+            '<div class="profile-info">' +
+              '<h2>' + WF.esc(u.username) + '</h2>' +
+              '<div class="profile-meta">加入于 ' + WF.esc(WF.fmtTime(u.created_at)) + '</div>' +
+              '<div class="profile-stats">' +
+                '<span><b>' + (me.threadCount || 0) + '</b> 篇帖子</span>' +
+                '<span><b>' + (me.replyCount || 0) + '</b> 条回复</span>' +
+              '</div>' +
+            '</div>' +
+            '<button class="btn" id="logoutBtn">退出登录</button>' +
+          '</div>' +
+          '<div class="reply-head"><h3>我发的帖子</h3></div>' +
+          '<div class="thread-list" id="myList"></div>';
+
+        contentEl.innerHTML = html;
+
+        var listEl = document.getElementById('myList');
+        if (!threads.length) {
+          listEl.innerHTML = '<div class="empty">你还没有发过帖子，<a class="blue-link" href="index.html">去发第一篇</a> 吧 ✨</div>';
+        } else {
+          var ST = { visible: '', hidden: '已隐藏', deleted: '已删除', pending: '待审核' };
+          threads.forEach(function (t) {
+            var a = document.createElement('a');
+            a.className = 'thread-card';
+            a.href = 'thread.html?id=' + encodeURIComponent(t.id);
+            var st = ST[t.status] ? ' <span class="st ' + t.status + '">' + ST[t.status] + '</span>' : '';
+            a.innerHTML =
+              '<div class="title">' + WF.esc(t.title) + st + '</div>' +
+              '<div class="meta">' +
+                '<span class="tag-pill">' + WF.esc(t.tag) + '</span>' +
+                '<span>' + WF.esc(WF.fmtTime(t.created_at)) + '</span>' +
+                '<span class="likes">👍 ' + (t.like_count || 0) + '</span>' +
+                '<span class="replies">💬 ' + (t.reply_count || 0) + '</span>' +
+              '</div>';
+            listEl.appendChild(a);
+          });
+        }
+
+        document.getElementById('logoutBtn').addEventListener('click', async function () {
+          await WF.logout();
+        });
+      }
+
+      load();
+      WF.renderAuthBox();
+    })();
+  </script>
+</body>
+</html>

@@ -19,6 +19,7 @@
       <nav class="nav">
         <a href="index.html">首页</a>
         <a href="admin.html" class="on">管理</a>
+        <div class="auth-box" data-auth-box></div>
       </nav>
     </div>
   </div>
@@ -86,6 +87,7 @@
   <script>
     (function () {
       WF.applySite();
+      WF.renderAuthBox();
       if (WF.isDemo()) {
         document.getElementById('demoBanner').hidden = false;
         document.getElementById('token').placeholder = '演示模式口令：wanfeng-admin';

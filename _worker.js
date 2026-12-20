@@ -78,10 +78,12 @@ const api = {
         if (ban) return json({ error: banMessage(ban) }, 403, h);
 
         const body = await readJson(request);
+        const user = await getAuthUser(request, env);
+        if (!user) return json({ error: '请先登录再发帖' }, 401, h);
         const title = clean(body.title);
         const content = clean(body.content);
         const tag = TAGS.includes(clean(body.tag)) ? clean(body.tag) : '闲聊';
-        const nickname = clean(body.nickname).slice(0, 12) || defaultNickname(iph);
+        const nickname = user.username;
 
         const err = validatePost(title, content);
         if (err) return json({ error: err }, 400, h);
@@ -94,8 +96,8 @@ const api = {
         const pending = await reviewOn(env);
         const status = pending ? 'pending' : 'visible';
         const res = await env.DB.prepare(
-          'INSERT INTO threads (title, content, tag, nickname, ip_hash, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-        ).bind(title, content, tag, nickname, iph, status, now).run();
+          'INSERT INTO threads (title, content, tag, nickname, ip_hash, status, created_at, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+        ).bind(title, content, tag, nickname, iph, status, now, user.id).run();
         return json({ ok: true, id: res.meta.last_row_id, nickname, pending }, 201, h);
       }
 
@@ -109,11 +111,14 @@ const api = {
         if (!thread || thread.status !== 'visible') return json({ error: '帖子不存在或已被删除' }, 404, h);
 
         const body = await readJson(request);
+        const user = await getAuthUser(request, env);
+        if (!user) return json({ error: '请先登录再回复' }, 401, h);
         const content = clean(body.content);
-        const nickname = clean(body.nickname).slice(0, 12) || defaultNickname(iph);
+        const nickname = user.username;
 
         if (!content) return json({ error: '回复不能为空' }, 400, h);
         if (content.length > 500) return json({ error: '回复最多 500 字' }, 400, h);
+        if (containsLink(content)) return json({ error: '回复里不能带网址链接' }, 400, h);
         if (findBanned(content, env)) return json({ error: '内容包含不允许的词，请修改后再发' }, 400, h);
 
         let replyTo = parseInt(body.replyTo, 10) || null;
@@ -130,8 +135,8 @@ const api = {
         const pending = await reviewOn(env);
         const status = pending ? 'pending' : 'visible';
         const res = await env.DB.prepare(
-          'INSERT INTO replies (thread_id, content, nickname, ip_hash, reply_to, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-        ).bind(id, content, nickname, iph, replyTo, status, now).run();
+          'INSERT INTO replies (thread_id, content, nickname, ip_hash, reply_to, status, created_at, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+        ).bind(id, content, nickname, iph, replyTo, status, now, user.id).run();
         return json({ ok: true, id: res.meta.last_row_id, nickname, pending }, 201, h);
       }
 
@@ -158,14 +163,111 @@ const api = {
         if (!['thread', 'reply'].includes(targetType) || !targetId) return json({ error: '参数不对' }, 400, h);
         await env.DB.prepare('INSERT INTO reports (target_type, target_id, reason, created_at, handled) VALUES (?, ?, ?, ?, 0)')
           .bind(targetType, targetId, reason || '未填写原因', now).run();
-        return json({ ok: true }, 201, h);
+
+        // 被举报达到 3 次（未处理）→ 自动隐藏，等管理员确认
+        const pendingRow = await env.DB.prepare(
+          'SELECT COUNT(*) AS c FROM reports WHERE target_type = ? AND target_id = ? AND handled = 0'
+        ).bind(targetType, targetId).first();
+        let autoHidden = false;
+        if (pendingRow && pendingRow.c >= 3) {
+          const upd = targetType === 'thread'
+            ? await env.DB.prepare("UPDATE threads SET status = 'hidden' WHERE id = ? AND status = 'visible'").bind(targetId).run()
+            : await env.DB.prepare("UPDATE replies SET status = 'hidden' WHERE id = ? AND status = 'visible'").bind(targetId).run();
+          autoHidden = !!(upd.meta && upd.meta.changes > 0);
+        }
+        return json({ ok: true, autoHidden }, 201, h);
+      }
+
+      // ---------- 账号 ----------
+      if (request.method === 'POST' && path === '/api/auth/register') {
+        const body = await readJson(request);
+        const username = clean(body.username);
+        const password = String(body.password == null ? '' : body.password);
+        if (env.TURNSTILE_SECRET && !(await verifyTurnstile(body.turnstileToken, request, env))) {
+          return json({ error: '人机验证未通过，请刷新页面后重试' }, 400, h);
+        }
+        if (!/^[A-Za-z0-9_\u4e00-\u9fa5]{2,16}$/.test(username)) return json({ error: '用户名要 2～16 位，只能用中文、字母、数字、下划线' }, 400, h);
+        if (password.length < 6 || password.length > 64) return json({ error: '密码要 6～64 位' }, 400, h);
+        const exist = await env.DB.prepare('SELECT id FROM users WHERE username = ?').bind(username).first();
+        if (exist) return json({ error: '这个用户名已经有人用了，换一个' }, 409, h);
+        const salt = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
+        const hash = await pbkdf2Hash(password, salt);
+        const res = await env.DB.prepare('INSERT INTO users (username, password_hash, password_salt, created_at) VALUES (?, ?, ?, ?)')
+          .bind(username, hash, salt, now).run();
+        const userId = res.meta.last_row_id;
+        const token = await createSession(env, userId);
+        return json({ ok: true, token, user: { id: userId, username } }, 201, h);
+      }
+
+      if (request.method === 'POST' && path === '/api/auth/login') {
+        const body = await readJson(request);
+        const username = clean(body.username);
+        const password = String(body.password == null ? '' : body.password);
+        if (env.TURNSTILE_SECRET && !(await verifyTurnstile(body.turnstileToken, request, env))) {
+          return json({ error: '人机验证未通过，请刷新页面后重试' }, 400, h);
+        }
+        const lockKey = 'ulogin_fail_' + iph;
+        const lockRow = await env.DB.prepare('SELECT value FROM settings WHERE key = ?').bind(lockKey).first();
+        let rec = null;
+        if (lockRow && lockRow.value) { try { rec = JSON.parse(lockRow.value); } catch (e) { rec = null; } }
+        if (rec && rec.until && rec.until > now) {
+          const mins = Math.max(1, Math.ceil((new Date(rec.until).getTime() - Date.now()) / 60000));
+          return json({ error: '密码错误次数过多，请 ' + mins + ' 分钟后再试' }, 429, h);
+        }
+        const user = await env.DB.prepare('SELECT id, username, password_hash, password_salt, created_at FROM users WHERE username = ?').bind(username).first();
+        let ok = false;
+        if (user) {
+          const hash = await pbkdf2Hash(password, user.password_salt);
+          ok = (hash === user.password_hash);
+        }
+        if (!ok) {
+          let fails = rec ? (rec.fails || 0) : 0;
+          if (rec && rec.until && rec.until <= now) fails = 0;
+          fails++;
+          let until = null;
+          if (fails >= 10) { until = new Date(Date.now() + 10 * 60000).toISOString(); fails = 0; }
+          await setSetting(env, lockKey, JSON.stringify({ fails: fails, until: until }));
+          return json({ error: until ? '密码错误次数过多，已暂停登录 10 分钟' : '用户名或密码不对' }, until ? 429 : 401, h);
+        }
+        if (lockRow) await env.DB.prepare('DELETE FROM settings WHERE key = ?').bind(lockKey).run();
+        const token = await createSession(env, user.id);
+        return json({ ok: true, token, user: { id: user.id, username: user.username, created_at: user.created_at } }, 200, h);
+      }
+
+      if (request.method === 'POST' && path === '/api/auth/logout') {
+        const token = request.headers.get('X-Session-Token') || '';
+        if (token) {
+          const th = await sha256Hex(token);
+          await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(th).run();
+        }
+        return json({ ok: true }, 200, h);
+      }
+
+      if (request.method === 'GET' && path === '/api/auth/me') {
+        const user = await getAuthUser(request, env);
+        if (!user) return json({ error: '未登录' }, 401, h);
+        const tc = await env.DB.prepare('SELECT COUNT(*) AS c FROM threads WHERE user_id = ?').bind(user.id).first();
+        const rc = await env.DB.prepare("SELECT COUNT(*) AS c FROM replies WHERE user_id = ? AND status = 'visible'").bind(user.id).first();
+        return json({ user: { id: user.id, username: user.username, created_at: user.created_at }, threadCount: (tc && tc.c) || 0, replyCount: (rc && rc.c) || 0 }, 200, h);
+      }
+
+      if (request.method === 'GET' && path === '/api/me/threads') {
+        const user = await getAuthUser(request, env);
+        if (!user) return json({ error: '未登录' }, 401, h);
+        const rows = await env.DB.prepare(
+          `SELECT t.id, t.title, t.tag, t.status, t.created_at,
+                  (SELECT COUNT(*) FROM replies r WHERE r.thread_id = t.id AND r.status = 'visible') AS reply_count,
+                  (SELECT COUNT(*) FROM likes l WHERE l.thread_id = t.id) AS like_count
+           FROM threads t WHERE t.user_id = ? ORDER BY t.id DESC LIMIT 100`
+        ).bind(user.id).all();
+        return json({ list: rows.results || [] }, 200, h);
       }
 
       // ---------- 管理接口 ----------
       if (path.startsWith('/api/admin/')) {
         if (!env.ADMIN_TOKEN) return json({ error: '管理员口令未配置：请在 Worker 设置里添加 Secret：ADMIN_TOKEN' }, 503, h);
-        const token = request.headers.get('X-Admin-Token') || '';
-        if (token !== env.ADMIN_TOKEN) return json({ error: '管理员口令不对' }, 401, h);
+        const gate = await checkAdmin(request, env, iph);
+        if (gate) return json({ error: gate.error }, gate.status, h);
       }
 
       if (request.method === 'GET' && path === '/api/admin/threads') {
@@ -353,7 +455,12 @@ function validatePost(title, content) {
   if (title.length < 2 || title.length > 60) return '标题要 2～60 个字';
   if (content.length < 1) return '内容不能为空';
   if (content.length > 2000) return '内容最多 2000 字';
+  if (containsLink(title) || containsLink(content)) return '内容里不能带网址链接';
   return '';
+}
+
+function containsLink(text) {
+  return /(https?:\/\/|www\.)/i.test(text);
 }
 
 function findBanned(text, env) {
@@ -393,6 +500,95 @@ async function setSetting(env, key, value) {
   } else {
     await env.DB.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').bind(key, value).run();
   }
+}
+
+// ===== 人机验证（Cloudflare Turnstile）=====
+async function verifyTurnstile(token, request, env) {
+  if (!token) return false;
+  try {
+    const ip = request.headers.get('CF-Connecting-IP') || '';
+    const form = new FormData();
+    form.append('secret', env.TURNSTILE_SECRET);
+    form.append('response', String(token));
+    if (ip) form.append('remoteip', ip);
+    const r = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', body: form });
+    const data = await r.json();
+    return !!(data && data.success);
+  } catch (e) {
+    return false;
+  }
+}
+
+// ===== 账号相关工具 =====
+function bytesToHex(bytes) {
+  return Array.from(bytes).map(function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+}
+
+function hexToBytes(hex) {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.substr(i * 2, 2), 16);
+  return out;
+}
+
+async function sha256Hex(str) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
+  return bytesToHex(new Uint8Array(buf));
+}
+
+async function pbkdf2Hash(password, saltHex) {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: hexToBytes(saltHex), iterations: 100000, hash: 'SHA-256' }, key, 256);
+  return bytesToHex(new Uint8Array(bits));
+}
+
+async function getAuthUser(request, env) {
+  const token = request.headers.get('X-Session-Token') || '';
+  if (!token) return null;
+  const th = await sha256Hex(token);
+  const now = new Date().toISOString();
+  const row = await env.DB.prepare(
+    'SELECT u.id, u.username, u.created_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?'
+  ).bind(th, now).first();
+  return row || null;
+}
+
+async function createSession(env, userId) {
+  const token = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+  const th = await sha256Hex(token);
+  const now = new Date();
+  const exp = new Date(now.getTime() + 30 * 86400000);
+  await env.DB.prepare('INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
+    .bind(th, userId, now.toISOString(), exp.toISOString()).run();
+  return token;
+}
+
+// 管理员口令验证：同一 IP 连续错 5 次，暂停 10 分钟
+async function checkAdmin(request, env, iph) {
+  const token = request.headers.get('X-Admin-Token') || '';
+  const now = new Date().toISOString();
+  const key = 'login_fail_' + iph;
+  const row = await env.DB.prepare('SELECT value FROM settings WHERE key = ?').bind(key).first();
+  let rec = null;
+  if (row && row.value) { try { rec = JSON.parse(row.value); } catch (e) { rec = null; } }
+
+  if (rec && rec.until && rec.until > now) {
+    const mins = Math.max(1, Math.ceil((new Date(rec.until).getTime() - Date.now()) / 60000));
+    return { status: 429, error: '口令错误次数过多，已暂停登录，请 ' + mins + ' 分钟后再试' };
+  }
+
+  if (token === env.ADMIN_TOKEN) {
+    if (row) await env.DB.prepare('DELETE FROM settings WHERE key = ?').bind(key).run();
+    return null;
+  }
+
+  let fails = rec ? (rec.fails || 0) : 0;
+  if (rec && rec.until && rec.until <= now) fails = 0;
+  fails++;
+  let until = null;
+  if (fails >= 5) until = new Date(Date.now() + 10 * 60000).toISOString();
+  await setSetting(env, key, JSON.stringify({ fails: fails, until: until }));
+  if (until) return { status: 429, error: '口令连续错误 5 次，已暂停登录 10 分钟' };
+  return { status: 401, error: '管理员口令不对（还可以试 ' + (5 - fails) + ' 次）' };
 }
 
 async function activeBan(env, iph) {

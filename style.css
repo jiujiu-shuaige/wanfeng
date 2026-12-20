@@ -276,6 +276,11 @@ textarea { resize: vertical; line-height: 1.7; }
 
 .who-line { font-size: 12.5px; color: var(--muted); line-height: 1.6; margin: 2px 0 6px; }
 .who-line b { color: var(--ink); }
+.title-badge {
+  display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px;
+  background: linear-gradient(135deg, #ffe0a3, #f0b24a); color: #5a3a06; margin-left: 4px;
+  vertical-align: middle; white-space: nowrap; line-height: 1.6;
+}
 .blue-link { color: var(--blue); font-weight: 700; text-decoration: none; }
 .blue-link:hover { text-decoration: underline; }
 .st { display: inline-block; font-size: 11.5px; padding: 1px 8px; border-radius: 999px; vertical-align: middle; font-weight: 700; }

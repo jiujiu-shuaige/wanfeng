@@ -1,12 +1,35 @@
 // ===== 公共小工具 =====
 (function () {
   var TOKEN_KEY = 'wf_token';
+  var DEVICE_KEY = 'wf_device_id';
+
+  function makeDeviceId() {
+    try {
+      var v = localStorage.getItem(DEVICE_KEY);
+      if (v) return v;
+      var arr = new Uint8Array(12);
+      (window.crypto || window.msCrypto).getRandomValues(arr);
+      v = 'd_' + Array.prototype.map.call(arr, function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+      localStorage.setItem(DEVICE_KEY, v);
+      return v;
+    } catch (e) { return 'd_unknown'; }
+  }
+
+  function makeDeviceLabel() {
+    var ua = navigator.userAgent || '';
+    var os = /Windows/i.test(ua) ? 'Windows' : /Android/i.test(ua) ? 'Android' : /iPhone|iPad|iPod/i.test(ua) ? 'iOS' : /Mac OS X|Macintosh/i.test(ua) ? 'macOS' : /Linux/i.test(ua) ? 'Linux' : '未知系统';
+    var br = /MicroMessenger/i.test(ua) ? '微信' : /Edg\//i.test(ua) ? 'Edge' : /OPR\//i.test(ua) ? 'Opera' : /Firefox\//i.test(ua) ? 'Firefox' : /Chrome\//i.test(ua) ? 'Chrome' : /Safari\//i.test(ua) ? 'Safari' : '浏览器';
+    return os + ' · ' + br;
+  }
 
   window.WF = {
     // 本地双击打开（file://）时自动启用演示模式；线上同源部署走真实后端
     isDemo: function () {
       return location.protocol === 'file:';
     },
+
+    getDeviceId: function () { return makeDeviceId(); },
+    getDeviceLabel: function () { return makeDeviceLabel(); },
 
     // ---------- 登录状态 ----------
     getToken: function () {
@@ -21,12 +44,14 @@
     api: async function (path, options) {
       var opt = options || {};
       var token = this.getToken();
+      var devId = this.getDeviceId();
+      var devLabel = this.getDeviceLabel();
       if (this.isDemo() && window.WF_DEMO) {
-        return window.WF_DEMO.handle(path, Object.assign({}, opt, { sessionToken: token }));
+        return window.WF_DEMO.handle(path, Object.assign({}, opt, { sessionToken: token, deviceId: devId, deviceLabel: devLabel }));
       }
       var b = ((window.CONFIG && window.CONFIG.apiBase) || '').trim();
       var base = (b && b !== 'same-origin' && /^https?:\/\//.test(b)) ? b.replace(/\/+$/, '') : '';
-      var headers = { 'Content-Type': 'application/json' };
+      var headers = { 'Content-Type': 'application/json', 'X-Device-Id': devId, 'X-Device-Label': encodeURIComponent(devLabel) };
       if (opt.adminToken) headers['X-Admin-Token'] = opt.adminToken;
       if (token) headers['X-Session-Token'] = token;
       var res;
@@ -73,7 +98,8 @@
       var me = await this.getMe();
       boxes.forEach(function (box) {
         if (me && me.user) {
-          box.innerHTML = '<a class="auth-user" href="me.html">👤 ' + window.WF.esc(me.user.username) + '</a>' +
+          var tb = me.user.title ? '<span class="title-badge">' + window.WF.esc(me.user.title) + '</span>' : '';
+          box.innerHTML = '<a class="auth-user" href="me.html">👤 ' + window.WF.esc(me.user.username) + '</a>' + tb +
             '<button class="auth-link" data-wf-logout>退出</button>';
         } else {
           var next = encodeURIComponent(location.pathname.split('/').pop() + location.search);

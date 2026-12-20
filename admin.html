@@ -61,6 +61,12 @@
       </div>
 
       <div class="admin-box">
+        <h3>📱 管理员设备 <span class="snapshot" id="curDevice"></span></h3>
+        <div class="snapshot" style="margin-bottom:6px">管理员账号只能在「已授权设备」上登录；其他设备登录会被拒绝，可在下方列表里授权。</div>
+        <div id="adminDevices"><div class="loading" style="padding:14px 0">加载中…</div></div>
+      </div>
+
+      <div class="admin-box">
         <h3>🚨 被举报的内容 <span class="badge" id="reportBadge" hidden></span></h3>
         <div id="reports"><div class="loading" style="padding:14px 0">加载中…</div></div>
       </div>
@@ -99,6 +105,7 @@
       var reportsEl = document.getElementById('reports');
       var threadsEl = document.getElementById('threads');
       var bansEl = document.getElementById('bans');
+      var adminDevicesEl = document.getElementById('adminDevices');
       var replyBox = document.getElementById('replyBox');
       var replyTitle = document.getElementById('replyTitle');
       var replyList = document.getElementById('replyList');
@@ -237,8 +244,39 @@
         }
       }
 
+      async function loadAdminDevices() {
+        try {
+          var d = await adminApi('/api/admin/devices');
+          document.getElementById('curDevice').textContent = '当前设备：' + (d.current.label || '') + '（编号 ' + (d.current.short || '') + '…）';
+          var allowed = d.allowed || [], seen = d.seen || [];
+          var allowedIds = {};
+          allowed.forEach(function (a) { allowedIds[a.device_id] = 1; });
+          var html = '<div class="snapshot" style="margin:6px 0 4px"><b>已授权设备（' + allowed.length + '）</b></div>';
+          if (!allowed.length) html += '<div class="empty" style="padding:8px 0">暂无</div>';
+          else html += allowed.map(function (a) {
+            var isCur = a.device_id === d.current.device_id;
+            return '<div class="admin-row"><div class="grow"><b>' + WF.esc(a.label || '未知设备') + '</b>' +
+              (isCur ? ' <span class="st visible">当前设备</span>' : '') +
+              '<div class="snapshot">编号 ' + WF.esc(String(a.device_id).slice(0, 8)) + '… · 授权于 ' + WF.esc(WF.fmtTime(a.added_at)) + '</div></div>' +
+              '<div class="ops">' + (isCur ? '' : '<button class="btn small danger" data-act="removeDevice" data-did="' + WF.esc(a.device_id) + '">移除授权</button>') + '</div></div>';
+          }).join('');
+          var others = seen.filter(function (s) { return !allowedIds[s.device_id]; });
+          html += '<div class="snapshot" style="margin:14px 0 4px"><b>登录 / 尝试过管理员账号的设备</b></div>';
+          if (!others.length) html += '<div class="empty" style="padding:8px 0">没有其他设备</div>';
+          else html += others.map(function (s) {
+            return '<div class="admin-row"><div class="grow"><b>' + WF.esc(s.label || '未知设备') + '</b>' +
+              (s.all_ok ? '' : ' <span class="st deleted">曾尝试登录</span>') +
+              '<div class="snapshot">编号 ' + WF.esc(String(s.device_id).slice(0, 8)) + '… · 最近 ' + WF.esc(WF.fmtTime(s.last_at)) + ' · ' + (s.logins || 0) + ' 次</div></div>' +
+              '<div class="ops"><button class="btn small primary" data-act="allowDevice" data-did="' + WF.esc(s.device_id) + '" data-label="' + WF.esc(s.label || '') + '">授权此设备</button></div></div>';
+          }).join('');
+          adminDevicesEl.innerHTML = html;
+        } catch (e) {
+          adminDevicesEl.innerHTML = '<div class="empty" style="padding:14px 0">' + WF.esc(e.message) + '</div>';
+        }
+      }
+
       async function refreshAll() {
-        await Promise.all([loadSettings(), loadBans(), loadReports(), loadThreads()]);
+        await Promise.all([loadSettings(), loadBans(), loadAdminDevices(), loadReports(), loadThreads()]);
         if (openThreadId) await loadReplies(openThreadId);
       }
 
@@ -287,6 +325,13 @@
           } else if (act === 'unban') {
             await adminApi('/api/admin/ban/' + btn.getAttribute('data-id') + '/remove', 'POST');
             await refreshAll();
+          } else if (act === 'allowDevice') {
+            await adminApi('/api/admin/devices/add', 'POST', { deviceId: btn.getAttribute('data-did'), label: btn.getAttribute('data-label') });
+            await loadAdminDevices();
+          } else if (act === 'removeDevice') {
+            if (!confirm('确定移除这台设备的授权吗？移除后它不能再登录管理员账号。')) return;
+            await adminApi('/api/admin/devices/remove', 'POST', { deviceId: btn.getAttribute('data-did') });
+            await loadAdminDevices();
           } else if (act === 'ban') {
             await askBan(btn.getAttribute('data-type'), btn.getAttribute('data-id'));
           }
@@ -337,18 +382,28 @@
 
       document.getElementById('loginBtn').addEventListener('click', login);
       tokenEl.addEventListener('keydown', function (e) { if (e.key === 'Enter') login(); });
-      document.getElementById('logoutBtn').addEventListener('click', function () {
+      document.getElementById('logoutBtn').addEventListener('click', async function () {
         sessionStorage.removeItem('wf_admin_token');
         tokenEl.value = '';
+        try { await WF.api('/api/auth/logout', { method: 'POST' }); } catch (e) {}
+        WF.clearToken();
         panel.hidden = true;
         openThreadId = null;
         replyBox.hidden = true;
         setMsg('已退出', true);
       });
 
-      // 自动填入上次的口令
-      var saved = sessionStorage.getItem('wf_admin_token');
-      if (saved) { tokenEl.value = saved; login(); }
+      // 管理员账号登录 → 自动进入后台；否则尝试上次保存的口令
+      WF.getMe().then(function (me) {
+        if (me && me.user && me.user.role === 'admin') {
+          setMsg('已用管理员账号「' + me.user.username + '」登录，自动进入后台', true);
+          panel.hidden = false;
+          refreshAll();
+          return;
+        }
+        var saved = sessionStorage.getItem('wf_admin_token');
+        if (saved) { tokenEl.value = saved; login(); }
+      });
     })();
   </script>
 </body>

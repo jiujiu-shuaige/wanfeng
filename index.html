@@ -136,7 +136,7 @@
             '<div class="excerpt">' + WF.esc(p.excerpt || '') + '</div>' +
             '<div class="meta">' +
               '<span class="tag-pill">' + WF.esc(p.tag) + '</span>' +
-              '<span>' + WF.esc(p.nickname) + '</span>' +
+              '<span>' + WF.esc(p.nickname) + (p.author_title ? '<span class="title-badge">' + WF.esc(p.author_title) + '</span>' : '') + '</span>' +
               '<span>' + WF.esc(WF.fmtTime(p.created_at)) + '</span>' +
               '<span class="likes">👍 ' + (p.like_count || 0) + '</span>' +
               '<span class="replies">💬 ' + (p.reply_count || 0) + '</span>' +

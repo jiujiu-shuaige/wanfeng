@@ -56,8 +56,8 @@
           '<div class="profile-card">' +
             '<div class="avatar">' + WF.esc((u.username || '?').slice(0, 1).toUpperCase()) + '</div>' +
             '<div class="profile-info">' +
-              '<h2>' + WF.esc(u.username) + '</h2>' +
-              '<div class="profile-meta">加入于 ' + WF.esc(WF.fmtTime(u.created_at)) + '</div>' +
+              '<h2>' + WF.esc(u.username) + (u.title ? '<span class="title-badge">' + WF.esc(u.title) + '</span>' : '') + '</h2>' +
+              '<div class="profile-meta">加入于 ' + WF.esc(WF.fmtTime(u.created_at)) + (u.role === 'admin' ? ' · 管理员账号（登录即拥有后台权限，<a class="blue-link" href="admin.html">进入后台</a>）' : '') + '</div>' +
               '<div class="profile-stats">' +
                 '<span><b>' + (me.threadCount || 0) + '</b> 篇帖子</span>' +
                 '<span><b>' + (me.replyCount || 0) + '</b> 条回复</span>' +
@@ -65,6 +65,8 @@
             '</div>' +
             '<button class="btn" id="logoutBtn">退出登录</button>' +
           '</div>' +
+          '<div class="reply-head"><h3>📱 登录设备</h3></div>' +
+          '<div class="admin-box" id="deviceBox"><div class="loading" style="padding:10px 0">加载中…</div></div>' +
           '<div class="reply-head"><h3>我发的帖子</h3></div>' +
           '<div class="thread-list" id="myList"></div>';
 
@@ -90,6 +92,24 @@
               '</div>';
             listEl.appendChild(a);
           });
+        }
+
+        try {
+          var dv = await WF.api('/api/me/devices');
+          var box = document.getElementById('deviceBox');
+          var dl = dv.list || [];
+          if (!dl.length) {
+            box.innerHTML = '<div class="empty" style="padding:10px 0">暂无设备记录</div>';
+          } else {
+            box.innerHTML = dl.map(function (d) {
+              return '<div class="admin-row"><div class="grow"><b>' + WF.esc(d.label || '未知设备') + '</b>' +
+                (d.current ? ' <span class="st visible">当前设备</span>' : '') +
+                '<div class="snapshot">首次登录 ' + WF.esc(WF.fmtTime(d.first_seen)) + ' · 最近登录 ' + WF.esc(WF.fmtTime(d.last_seen)) + ' · 共登录 ' + (d.login_count || 0) + ' 次</div></div></div>';
+            }).join('');
+          }
+        } catch (e) {
+          var box2 = document.getElementById('deviceBox');
+          if (box2) box2.innerHTML = '<div class="empty" style="padding:10px 0">' + WF.esc(e.message) + '</div>';
         }
 
         document.getElementById('logoutBtn').addEventListener('click', async function () {

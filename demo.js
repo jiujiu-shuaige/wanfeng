@@ -36,9 +36,26 @@
       ],
       users: [],
       sessions: {},
+      devices: [],
+      adminDevices: [],
       settings: { review_mode: 'off' },
       seq: { thread: 4, reply: 6, report: 1, ban: 1, user: 1 }
     };
+  }
+
+  function recordDemoDevice(db, opt, uid, success) {
+    if (!opt) return;
+    var did = opt.deviceId || 'demo-device';
+    var label = opt.deviceLabel || '演示设备';
+    if (!db.devices) db.devices = [];
+    var rec = db.devices.find(function (d) { return d.user_id === uid && d.device_id === did; });
+    var now = nowIso();
+    if (rec) {
+      rec.label = label; rec.last_seen = now;
+      if (success) rec.login_count = (rec.login_count || 0) + 1;
+    } else {
+      db.devices.push({ user_id: uid, device_id: did, label: label, user_agent: '', first_seen: now, last_seen: now, login_count: success ? 1 : 0 });
+    }
   }
 
   function currentUser(db, opt) {
@@ -102,12 +119,20 @@
     return db.likes.filter(function (l) { return l.thread_id === tid; }).length;
   }
 
+  function titleOf(db, userId) {
+    if (!userId) return { title: '', role: 'user' };
+    var u = (db.users || []).find(function (x) { return x.id === userId; });
+    return u ? { title: u.title || '', role: u.role || 'user' } : { title: '', role: 'user' };
+  }
+
   function containsLink(text) {
     return /(https?:\/\/|www\.)/i.test(text);
   }
 
   // 管理员口令验证：同一身份连续错 5 次，暂停 10 分钟
   function checkAdmin(db, opt) {
+    var du = currentUser(db, opt);
+    if (du && du.role === 'admin') return;
     var now = nowIso();
     if (!db.security) db.security = { fails: 0, until: null };
     var sec = db.security;
@@ -152,12 +177,13 @@
       if (!/^[A-Za-z0-9_\u4e00-\u9fa5]{2,16}$/.test(rname)) fail('用户名要 2～16 位，只能用中文、字母、数字、下划线', 400);
       if (rpwd.length < 6 || rpwd.length > 64) fail('密码要 6～64 位', 400);
       if ((db.users || []).some(function (u) { return u.username === rname; })) fail('这个用户名已经有人用了，换一个', 409);
-      var nu = { id: db.seq.user++, username: rname, password: rpwd, created_at: nowIso() };
+      var nu = { id: db.seq.user++, username: rname, password: rpwd, role: rname === 'admin' ? 'admin' : 'user', title: rname === 'admin' ? '站长' : '', created_at: nowIso() };
       db.users.push(nu);
       var ntoken = 'demo_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
       db.sessions[ntoken] = nu.id;
+      recordDemoDevice(db, opt, nu.id, true);
       save(db);
-      return { ok: true, token: ntoken, user: { id: nu.id, username: nu.username, created_at: nu.created_at } };
+      return { ok: true, token: ntoken, user: { id: nu.id, username: nu.username, role: nu.role, title: nu.title, created_at: nu.created_at } };
     }
 
     if (method === 'POST' && p === '/api/auth/login') {
@@ -174,10 +200,23 @@
         fail('用户名或密码不对', 401);
       }
       db.ulock = { fails: 0, until: null };
+      var ldid = (opt && opt.deviceId) || 'demo-device';
+      var llabel = (opt && opt.deviceLabel) || '演示设备';
+      if (lu.role === 'admin') {
+        if (!db.adminDevices) db.adminDevices = [];
+        if (!db.adminDevices.length) {
+          db.adminDevices.push({ device_id: ldid, label: llabel, user_agent: '', added_at: nowIso() });
+        } else if (!db.adminDevices.some(function (x) { return x.device_id === ldid; })) {
+          recordDemoDevice(db, opt, lu.id, false);
+          save(db);
+          fail('该管理员账号只能在指定设备登录，当前设备未授权。请在已授权的设备上登录后台，到「管理员设备」里授权这台设备。', 403);
+        }
+      }
       var ltoken = 'demo_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
       db.sessions[ltoken] = lu.id;
+      recordDemoDevice(db, opt, lu.id, true);
       save(db);
-      return { ok: true, token: ltoken, user: { id: lu.id, username: lu.username, created_at: lu.created_at } };
+      return { ok: true, token: ltoken, user: { id: lu.id, username: lu.username, role: lu.role || 'user', title: lu.title || '', created_at: lu.created_at } };
     }
 
     if (method === 'POST' && p === '/api/auth/logout') {
@@ -191,7 +230,7 @@
       if (!mu) fail('未登录', 401);
       var myThreads = (db.threads || []).filter(function (t) { return t.user_id === mu.id; }).length;
       var myReplies = (db.replies || []).filter(function (r) { return r.user_id === mu.id && r.status === 'visible'; }).length;
-      return { user: { id: mu.id, username: mu.username, created_at: mu.created_at }, threadCount: myThreads, replyCount: myReplies };
+      return { user: { id: mu.id, username: mu.username, role: mu.role || 'user', title: mu.title || '', created_at: mu.created_at }, threadCount: myThreads, replyCount: myReplies };
     }
 
     if (method === 'GET' && p === '/api/me/threads') {
@@ -221,8 +260,10 @@
       });
       var total = list.length;
       var slice = list.slice((page - 1) * limit, page * limit).map(function (t) {
+        var au = titleOf(db, t.user_id);
         return {
           id: t.id, title: t.title, excerpt: t.content.slice(0, 140), tag: t.tag, nickname: t.nickname,
+          author_title: au.title, author_role: au.role,
           pinned: t.pinned || 0, featured: t.featured || 0, created_at: t.created_at,
           reply_count: replyCount(db, t.id), like_count: likeCount(db, t.id)
         };
@@ -237,10 +278,14 @@
       if (!t || t.status !== 'visible') fail('帖子不存在或已被删除', 404);
       var thread = Object.assign({}, t);
       delete thread.ip_hash;
+      var tau = titleOf(db, t.user_id);
+      thread.author_title = tau.title;
+      thread.author_role = tau.role;
       thread.like_count = likeCount(db, id);
       thread.liked = db.likes.some(function (l) { return l.thread_id === id && l.ip_hash === IPH; });
       var reps = db.replies.filter(function (r) { return r.thread_id === id && r.status === 'visible'; }).map(function (r) {
-        return { id: r.id, thread_id: r.thread_id, content: r.content, nickname: r.nickname, reply_to: r.reply_to || null, created_at: r.created_at };
+        var rau = titleOf(db, r.user_id);
+        return { id: r.id, thread_id: r.thread_id, content: r.content, nickname: r.nickname, author_title: rau.title, author_role: rau.role, reply_to: r.reply_to || null, created_at: r.created_at };
       });
       return { thread: thread, replies: reps };
     }
@@ -335,8 +380,42 @@
       return { ok: true, autoHidden: autoHidden };
     }
 
+    if (method === 'GET' && p === '/api/me/devices') {
+      var du0 = currentUser(db, opt);
+      if (!du0) fail('未登录', 401);
+      var cdid = (opt && opt.deviceId) || 'demo-device';
+      var dlist = (db.devices || []).filter(function (d) { return d.user_id === du0.id; }).sort(function (a, b) { return String(b.last_seen).localeCompare(String(a.last_seen)); }).map(function (d) {
+        return { short: d.device_id.slice(0, 8), label: d.label, user_agent: d.user_agent || '', first_seen: d.first_seen, last_seen: d.last_seen, login_count: d.login_count || 0, current: d.device_id === cdid };
+      });
+      return { current: { short: cdid.slice(0, 8), label: (opt && opt.deviceLabel) || '演示设备' }, list: dlist };
+    }
+
     // ---------- 管理 ----------
     if (p.indexOf('/api/admin/') === 0) checkAdmin(db, opt);
+
+    if (method === 'GET' && p === '/api/admin/devices') {
+      var cd = (opt && opt.deviceId) || 'demo-device';
+      var ad = (db.adminDevices || []).slice();
+      var seenList = ad.map(function (x) { return { device_id: x.device_id, label: x.label, user_agent: x.user_agent || '', last_at: x.added_at, logins: 1, all_ok: 1 }; });
+      return { current: { device_id: cd, short: cd.slice(0, 8), label: (opt && opt.deviceLabel) || '演示设备' }, allowed: ad, seen: seenList };
+    }
+    if (method === 'POST' && p === '/api/admin/devices/add') {
+      var addId = clean(body.deviceId).slice(0, 64);
+      if (!addId) fail('设备编号不对', 400);
+      if (!db.adminDevices) db.adminDevices = [];
+      if (!db.adminDevices.some(function (x) { return x.device_id === addId; })) {
+        db.adminDevices.push({ device_id: addId, label: clean(body.label).slice(0, 40) || '未命名设备', user_agent: '', added_at: nowIso() });
+      }
+      save(db);
+      return { ok: true };
+    }
+    if (method === 'POST' && p === '/api/admin/devices/remove') {
+      var rmId = clean(body.deviceId).slice(0, 64);
+      if (rmId === ((opt && opt.deviceId) || 'demo-device')) fail('不能移除当前正在使用的设备', 400);
+      db.adminDevices = (db.adminDevices || []).filter(function (x) { return x.device_id !== rmId; });
+      save(db);
+      return { ok: true };
+    }
 
     if (method === 'GET' && p === '/api/admin/threads') {
       return {

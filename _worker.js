@@ -45,10 +45,11 @@ const api = {
 
         const rows = await env.DB.prepare(
           `SELECT t.id, t.title, substr(t.content, 1, 140) AS excerpt, t.tag, t.nickname,
+                  COALESCE(u.title, '') AS author_title, COALESCE(u.role, 'user') AS author_role,
                   t.pinned, t.featured, t.created_at,
                   (SELECT COUNT(*) FROM replies r WHERE r.thread_id = t.id AND r.status = 'visible') AS reply_count,
                   (SELECT COUNT(*) FROM likes l WHERE l.thread_id = t.id) AS like_count
-           FROM threads t WHERE ${where}
+           FROM threads t LEFT JOIN users u ON u.id = t.user_id WHERE ${where}
            ORDER BY t.pinned DESC, t.id DESC LIMIT ? OFFSET ?`
         ).bind(...binds, limit, offset).all();
         const totalRow = await env.DB.prepare(`SELECT COUNT(*) AS c FROM threads t WHERE ${where}`).bind(...binds).first();
@@ -63,11 +64,20 @@ const api = {
         const thread = await env.DB.prepare('SELECT * FROM threads WHERE id = ?').bind(id).first();
         if (!thread || thread.status !== 'visible') return json({ error: '帖子不存在或已被删除' }, 404, h);
         const replies = await env.DB.prepare(
-          "SELECT id, thread_id, content, nickname, reply_to, created_at FROM replies WHERE thread_id = ? AND status = 'visible' ORDER BY id ASC"
+          "SELECT r.id, r.thread_id, r.content, r.nickname, r.reply_to, r.created_at, COALESCE(u.title, '') AS author_title, COALESCE(u.role, 'user') AS author_role FROM replies r LEFT JOIN users u ON u.id = r.user_id WHERE r.thread_id = ? AND r.status = 'visible' ORDER BY r.id ASC"
         ).bind(id).all();
         const likeCount = await env.DB.prepare('SELECT COUNT(*) AS c FROM likes WHERE thread_id = ?').bind(id).first();
         const liked = await env.DB.prepare('SELECT 1 AS x FROM likes WHERE thread_id = ? AND ip_hash = ?').bind(id, iph).first();
+        if (thread.user_id) {
+          const au = await env.DB.prepare('SELECT title, role FROM users WHERE id = ?').bind(thread.user_id).first();
+          thread.author_title = (au && au.title) || '';
+          thread.author_role = (au && au.role) || 'user';
+        } else {
+          thread.author_title = '';
+          thread.author_role = 'user';
+        }
         delete thread.ip_hash;
+        delete thread.user_id;
         thread.like_count = (likeCount && likeCount.c) || 0;
         thread.liked = !!liked;
         return json({ thread, replies: replies.results || [] }, 200, h);
@@ -195,8 +205,10 @@ const api = {
         const res = await env.DB.prepare('INSERT INTO users (username, password_hash, password_salt, created_at) VALUES (?, ?, ?, ?)')
           .bind(username, hash, salt, now).run();
         const userId = res.meta.last_row_id;
-        const token = await createSession(env, userId);
-        return json({ ok: true, token, user: { id: userId, username } }, 201, h);
+        const dev = getDevice(request, iph);
+        const token = await createSession(env, userId, dev.id, dev.label);
+        await recordLogin(env, userId, dev, iph, 1, now);
+        return json({ ok: true, token, user: { id: userId, username, role: 'user', title: '' } }, 201, h);
       }
 
       if (request.method === 'POST' && path === '/api/auth/login') {
@@ -214,7 +226,7 @@ const api = {
           const mins = Math.max(1, Math.ceil((new Date(rec.until).getTime() - Date.now()) / 60000));
           return json({ error: '密码错误次数过多，请 ' + mins + ' 分钟后再试' }, 429, h);
         }
-        const user = await env.DB.prepare('SELECT id, username, password_hash, password_salt, created_at FROM users WHERE username = ?').bind(username).first();
+        const user = await env.DB.prepare('SELECT id, username, password_hash, password_salt, role, title, created_at FROM users WHERE username = ?').bind(username).first();
         let ok = false;
         if (user) {
           const hash = await pbkdf2Hash(password, user.password_salt);
@@ -230,8 +242,23 @@ const api = {
           return json({ error: until ? '密码错误次数过多，已暂停登录 10 分钟' : '用户名或密码不对' }, until ? 429 : 401, h);
         }
         if (lockRow) await env.DB.prepare('DELETE FROM settings WHERE key = ?').bind(lockKey).run();
-        const token = await createSession(env, user.id);
-        return json({ ok: true, token, user: { id: user.id, username: user.username, created_at: user.created_at } }, 200, h);
+
+        const dev = getDevice(request, iph);
+        if (user.role === 'admin') {
+          const allowed = await env.DB.prepare('SELECT device_id FROM admin_devices').all();
+          const ids = (allowed.results || []).map(function (r) { return r.device_id; });
+          if (ids.length === 0) {
+            // 首次登录：自动把当前设备绑定为管理员指定设备
+            await env.DB.prepare('INSERT OR IGNORE INTO admin_devices (device_id, label, user_agent, added_at) VALUES (?, ?, ?, ?)')
+              .bind(dev.id, dev.label, dev.ua, now).run();
+          } else if (ids.indexOf(dev.id) === -1) {
+            await recordLogin(env, user.id, dev, iph, 0, now);
+            return json({ error: '该管理员账号只能在指定设备登录，当前设备未授权（设备编号 ' + dev.id.slice(0, 8) + '…）。请在已授权的设备上登录后台，到「管理员设备」里授权这台设备。' }, 403, h);
+          }
+        }
+        const token = await createSession(env, user.id, dev.id, dev.label);
+        await recordLogin(env, user.id, dev, iph, 1, now);
+        return json({ ok: true, token, user: { id: user.id, username: user.username, role: user.role || 'user', title: user.title || '', created_at: user.created_at } }, 200, h);
       }
 
       if (request.method === 'POST' && path === '/api/auth/logout') {
@@ -248,7 +275,7 @@ const api = {
         if (!user) return json({ error: '未登录' }, 401, h);
         const tc = await env.DB.prepare('SELECT COUNT(*) AS c FROM threads WHERE user_id = ?').bind(user.id).first();
         const rc = await env.DB.prepare("SELECT COUNT(*) AS c FROM replies WHERE user_id = ? AND status = 'visible'").bind(user.id).first();
-        return json({ user: { id: user.id, username: user.username, created_at: user.created_at }, threadCount: (tc && tc.c) || 0, replyCount: (rc && rc.c) || 0 }, 200, h);
+        return json({ user: { id: user.id, username: user.username, role: user.role || 'user', title: user.title || '', created_at: user.created_at }, threadCount: (tc && tc.c) || 0, replyCount: (rc && rc.c) || 0 }, 200, h);
       }
 
       if (request.method === 'GET' && path === '/api/me/threads') {
@@ -261,6 +288,28 @@ const api = {
            FROM threads t WHERE t.user_id = ? ORDER BY t.id DESC LIMIT 100`
         ).bind(user.id).all();
         return json({ list: rows.results || [] }, 200, h);
+      }
+
+      // ---------- 我的登录设备 ----------
+      if (request.method === 'GET' && path === '/api/me/devices') {
+        const user = await getAuthUser(request, env);
+        if (!user) return json({ error: '未登录' }, 401, h);
+        const dev = getDevice(request, iph);
+        const rows = await env.DB.prepare(
+          'SELECT device_id, label, user_agent, first_seen, last_seen, login_count FROM devices WHERE user_id = ? ORDER BY last_seen DESC LIMIT 50'
+        ).bind(user.id).all();
+        const list = (rows.results || []).map(function (r) {
+          return {
+            short: String(r.device_id || '').slice(0, 8),
+            label: r.label,
+            user_agent: r.user_agent,
+            first_seen: r.first_seen,
+            last_seen: r.last_seen,
+            login_count: r.login_count || 0,
+            current: r.device_id === dev.id
+          };
+        });
+        return json({ current: { short: dev.id.slice(0, 8), label: dev.label }, list: list }, 200, h);
       }
 
       // ---------- 管理接口 ----------
@@ -387,6 +436,41 @@ const api = {
       if (request.method === 'POST' && m) {
         const id = parseInt(m[1], 10);
         await env.DB.prepare('DELETE FROM bans WHERE id = ?').bind(id).run();
+        return json({ ok: true }, 200, h);
+      }
+
+      // ----- 管理员指定设备 -----
+      if (request.method === 'GET' && path === '/api/admin/devices') {
+        const dev = getDevice(request, iph);
+        const allowed = await env.DB.prepare('SELECT device_id, label, user_agent, added_at FROM admin_devices ORDER BY added_at ASC').all();
+        const seen = await env.DB.prepare(
+          `SELECT device_id, MAX(device_label) AS label, MAX(user_agent) AS user_agent, MAX(created_at) AS last_at, COUNT(*) AS logins, MIN(success) AS all_ok
+           FROM login_logs WHERE user_id IN (SELECT id FROM users WHERE role = 'admin') GROUP BY device_id ORDER BY last_at DESC LIMIT 100`
+        ).all();
+        return json({
+          current: { device_id: dev.id, short: dev.id.slice(0, 8), label: dev.label },
+          allowed: allowed.results || [],
+          seen: seen.results || []
+        }, 200, h);
+      }
+
+      if (request.method === 'POST' && path === '/api/admin/devices/add') {
+        const body = await readJson(request);
+        const did = clean(body.deviceId).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+        if (!did) return json({ error: '设备编号不对' }, 400, h);
+        const label = clean(body.label).slice(0, 40) || '未命名设备';
+        const ua = clean(body.userAgent).slice(0, 200);
+        await env.DB.prepare('INSERT OR REPLACE INTO admin_devices (device_id, label, user_agent, added_at) VALUES (?, ?, ?, ?)')
+          .bind(did, label, ua, now).run();
+        return json({ ok: true }, 200, h);
+      }
+
+      if (request.method === 'POST' && path === '/api/admin/devices/remove') {
+        const body = await readJson(request);
+        const did = clean(body.deviceId).slice(0, 64);
+        const cur = getDevice(request, iph);
+        if (did === cur.id) return json({ error: '不能移除当前正在使用的设备' }, 400, h);
+        await env.DB.prepare('DELETE FROM admin_devices WHERE device_id = ?').bind(did).run();
         return json({ ok: true }, 200, h);
       }
 
@@ -547,23 +631,65 @@ async function getAuthUser(request, env) {
   const th = await sha256Hex(token);
   const now = new Date().toISOString();
   const row = await env.DB.prepare(
-    'SELECT u.id, u.username, u.created_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?'
+    'SELECT u.id, u.username, u.role, u.title, u.created_at, s.device_id AS session_device FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?'
   ).bind(th, now).first();
-  return row || null;
+  if (!row) return null;
+  // 管理员账号：只允许在指定设备上使用
+  if (row.role === 'admin') {
+    const allowed = await env.DB.prepare('SELECT device_id FROM admin_devices').all();
+    const ids = (allowed.results || []).map(function (x) { return x.device_id; });
+    if (ids.length > 0 && ids.indexOf(row.session_device || '') === -1) return null;
+    const rawDev = (request.headers.get('X-Device-Id') || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+    if (rawDev && row.session_device && rawDev !== row.session_device) return null;
+  }
+  delete row.session_device;
+  return row;
 }
 
-async function createSession(env, userId) {
+// 读取请求里的设备信息（前端放在 X-Device-Id / X-Device-Label 头里）
+function getDevice(request, iph) {
+  let id = (request.headers.get('X-Device-Id') || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+  if (!id) id = 'ip-' + (iph || 'unknown');
+  let label = '';
+  try { label = decodeURIComponent(request.headers.get('X-Device-Label') || ''); } catch (e) { label = ''; }
+  label = clean(label).slice(0, 40) || '未知设备';
+  const ua = clean(request.headers.get('User-Agent') || '').slice(0, 200);
+  return { id: id, label: label, ua: ua };
+}
+
+async function recordLogin(env, userId, dev, iph, success, now) {
+  try {
+    await env.DB.prepare(
+      'INSERT INTO login_logs (user_id, device_id, device_label, user_agent, ip_hash, success, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    ).bind(userId, dev.id, dev.label, dev.ua, iph, success ? 1 : 0, now).run();
+    if (success) {
+      await env.DB.prepare(
+        `INSERT INTO devices (user_id, device_id, label, user_agent, ip_hash, first_seen, last_seen, login_count)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+         ON CONFLICT(user_id, device_id) DO UPDATE SET
+           label = excluded.label, user_agent = excluded.user_agent,
+           last_seen = excluded.last_seen, login_count = login_count + 1, ip_hash = excluded.ip_hash`
+      ).bind(userId, dev.id, dev.label, dev.ua, iph, now, now).run();
+    }
+  } catch (e) { /* 设备记录失败不影响登录 */ }
+}
+
+async function createSession(env, userId, deviceId, deviceLabel) {
   const token = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
   const th = await sha256Hex(token);
   const now = new Date();
   const exp = new Date(now.getTime() + 30 * 86400000);
-  await env.DB.prepare('INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
-    .bind(th, userId, now.toISOString(), exp.toISOString()).run();
+  await env.DB.prepare('INSERT INTO sessions (token_hash, user_id, device_id, device_label, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .bind(th, userId, deviceId || '', deviceLabel || '', now.toISOString(), exp.toISOString()).run();
   return token;
 }
 
 // 管理员口令验证：同一 IP 连续错 5 次，暂停 10 分钟
 async function checkAdmin(request, env, iph) {
+  // 管理员账号登录：自动获得后台权限
+  const su = await getAuthUser(request, env);
+  if (su && su.role === 'admin') return null;
+
   const token = request.headers.get('X-Admin-Token') || '';
   const now = new Date().toISOString();
   const key = 'login_fail_' + iph;

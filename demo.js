@@ -187,7 +187,7 @@
         return (db.threads || []).some(function (x) { return x.id === l.thread_id && x.status === 'visible' && x.user_id === puid; });
       }).length;
       return {
-        user: { id: pu.id, username: pu.username, role: pu.role || 'user', title: pu.title || '', created_at: pu.created_at },
+        user: { id: pu.id, username: pu.username, role: pu.role || 'user', title: pu.title || '', avatar: pu.avatar || '', bio: pu.bio || '', created_at: pu.created_at },
         threadCount: pths.length,
         replyCount: (db.replies || []).filter(function (r) { return r.user_id === puid && r.status === 'visible'; }).length,
         likeCount: likeTotal, threads: pths, replies: prps
@@ -201,13 +201,13 @@
       if (!/^[A-Za-z0-9_\u4e00-\u9fa5]{2,16}$/.test(rname)) fail('用户名要 2～16 位，只能用中文、字母、数字、下划线', 400);
       if (rpwd.length < 6 || rpwd.length > 64) fail('密码要 6～64 位', 400);
       if ((db.users || []).some(function (u) { return u.username === rname; })) fail('这个用户名已经有人用了，换一个', 409);
-      var nu = { id: db.seq.user++, username: rname, password: rpwd, role: rname === 'admin' ? 'admin' : 'user', title: rname === 'admin' ? '站长' : '', created_at: nowIso() };
+      var nu = { id: db.seq.user++, username: rname, password: rpwd, role: rname === 'admin' ? 'admin' : 'user', title: rname === 'admin' ? '站长' : '', avatar: '', bio: '', created_at: nowIso() };
       db.users.push(nu);
       var ntoken = 'demo_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
       db.sessions[ntoken] = nu.id;
       recordDemoDevice(db, opt, nu.id, true);
       save(db);
-      return { ok: true, token: ntoken, user: { id: nu.id, username: nu.username, role: nu.role, title: nu.title, created_at: nu.created_at } };
+      return { ok: true, token: ntoken, user: { id: nu.id, username: nu.username, role: nu.role, title: nu.title, avatar: '', bio: '', created_at: nu.created_at } };
     }
 
     if (method === 'POST' && p === '/api/auth/login') {
@@ -240,7 +240,7 @@
       db.sessions[ltoken] = lu.id;
       recordDemoDevice(db, opt, lu.id, true);
       save(db);
-      return { ok: true, token: ltoken, user: { id: lu.id, username: lu.username, role: lu.role || 'user', title: lu.title || '', created_at: lu.created_at } };
+      return { ok: true, token: ltoken, user: { id: lu.id, username: lu.username, role: lu.role || 'user', title: lu.title || '', avatar: lu.avatar || '', bio: lu.bio || '', created_at: lu.created_at } };
     }
 
     if (method === 'POST' && p === '/api/auth/logout') {
@@ -254,7 +254,7 @@
       if (!mu) fail('未登录', 401);
       var myThreads = (db.threads || []).filter(function (t) { return t.user_id === mu.id; }).length;
       var myReplies = (db.replies || []).filter(function (r) { return r.user_id === mu.id && r.status === 'visible'; }).length;
-      return { user: { id: mu.id, username: mu.username, role: mu.role || 'user', title: mu.title || '', created_at: mu.created_at }, threadCount: myThreads, replyCount: myReplies };
+      return { user: { id: mu.id, username: mu.username, role: mu.role || 'user', title: mu.title || '', avatar: mu.avatar || '', bio: mu.bio || '', created_at: mu.created_at }, threadCount: myThreads, replyCount: myReplies };
     }
 
     if (method === 'GET' && p === '/api/me/threads') {
@@ -415,6 +415,27 @@
       return { ok: true, autoHidden: autoHidden };
     }
 
+    if (method === 'POST' && p === '/api/me/profile') {
+      var pfu = currentUser(db, opt);
+      if (!pfu) fail('请先登录', 401);
+      var pfbio = clean(body.bio).slice(0, 100);
+      if (containsLink(pfbio)) fail('简介里不能带网址链接', 400);
+      if (body.avatar !== undefined) {
+        if (body.avatar === '' || body.avatar === null) {
+          pfu.avatar = '';
+        } else {
+          var avs = String(body.avatar);
+          var avm = avs.match(/^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/);
+          if (!avm) fail('头像格式不支持（只支持 jpg / png / webp）', 400);
+          if (avm[2].length > 80000) fail('头像太大了（处理后不能超过约 60KB）', 400);
+          pfu.avatar = avs;
+        }
+      }
+      pfu.bio = pfbio;
+      save(db);
+      return { ok: true, user: { id: pfu.id, username: pfu.username, role: pfu.role || 'user', title: pfu.title || '', avatar: pfu.avatar || '', bio: pfu.bio || '', created_at: pfu.created_at } };
+    }
+
     if (method === 'GET' && p === '/api/me/devices') {
       var du0 = currentUser(db, opt);
       if (!du0) fail('未登录', 401);
@@ -432,7 +453,8 @@
       var ulist = (db.users || []).map(function (u) {
         var dvs = (db.devices || []).filter(function (d) { return d.user_id === u.id; }).sort(function (a, b) { return String(b.last_seen).localeCompare(String(a.last_seen)); });
         return {
-          id: u.id, username: u.username, role: u.role || 'user', title: u.title || '', created_at: u.created_at,
+          id: u.id, username: u.username, role: u.role || 'user', title: u.title || '', bio: u.bio || '',
+          has_avatar: u.avatar ? 1 : 0, avatar_size: u.avatar ? u.avatar.length : 0, created_at: u.created_at,
           thread_count: (db.threads || []).filter(function (t) { return t.user_id === u.id; }).length,
           reply_count: (db.replies || []).filter(function (r) { return r.user_id === u.id && r.status === 'visible'; }).length,
           device_count: dvs.length,
@@ -464,6 +486,20 @@
       ttu.title = clean(body.title).slice(0, 12);
       save(db);
       return { ok: true };
+    }
+
+    var udm = p.match(/^\/api\/admin\/user\/(\d+)\/detail$/);
+    if (method === 'GET' && udm) {
+      var duid = parseInt(udm[1], 10);
+      var duu = (db.users || []).find(function (x) { return x.id === duid; });
+      if (!duu) fail('账号不存在', 404);
+      var ddev = (db.devices || []).filter(function (d) { return d.user_id === duid; }).sort(function (a, b) { return String(b.last_seen).localeCompare(String(a.last_seen)); }).map(function (d) {
+        return { device_id: d.device_id, label: d.label, user_agent: d.user_agent || '', first_seen: d.first_seen, last_seen: d.last_seen, login_count: d.login_count || 0 };
+      });
+      return {
+        user: { id: duu.id, username: duu.username, role: duu.role || 'user', title: duu.title || '', avatar: duu.avatar || '', bio: duu.bio || '', created_at: duu.created_at },
+        devices: ddev, logs: []
+      };
     }
 
     if (method === 'GET' && p === '/api/admin/devices') {

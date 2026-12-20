@@ -38,6 +38,39 @@
       WF.applySite();
       if (WF.isDemo()) document.getElementById('demoBanner').hidden = false;
       var contentEl = document.getElementById('content');
+      var editMode = false;
+      var newAvatar = null; // null = 不修改；'' = 删除头像；字符串 = 新头像 dataURL
+
+      function avatarHtml(u, cls) {
+        if (u.avatar) return '<div class="' + cls + ' has-img"><img src="' + u.avatar + '" alt="头像"></div>';
+        return '<div class="' + cls + '">' + WF.esc((u.username || '?').slice(0, 1).toUpperCase()) + '</div>';
+      }
+
+      function compressAvatar(file) {
+        return new Promise(function (resolve, reject) {
+          var url = URL.createObjectURL(file);
+          var img = new Image();
+          img.onload = function () {
+            try {
+              var side = 160;
+              var w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+              var s = Math.min(w, h);
+              var sx = (w - s) / 2, sy = (h - s) / 2;
+              var canvas = document.createElement('canvas');
+              canvas.width = side; canvas.height = side;
+              var ctx = canvas.getContext('2d');
+              ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, side, side);
+              ctx.drawImage(img, sx, sy, s, s, 0, 0, side, side);
+              var data = canvas.toDataURL('image/jpeg', 0.82);
+              URL.revokeObjectURL(url);
+              if (data.length > 75000) reject(new Error('头像处理后仍然太大，换一张试试'));
+              else resolve(data);
+            } catch (e) { URL.revokeObjectURL(url); reject(e); }
+          };
+          img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('图片读取失败')); };
+          img.src = url;
+        });
+      }
 
       async function load() {
         var me = await WF.getMe();
@@ -54,16 +87,41 @@
 
         var html = '' +
           '<div class="profile-card">' +
-            '<div class="avatar">' + WF.esc((u.username || '?').slice(0, 1).toUpperCase()) + '</div>' +
+            avatarHtml(u, 'avatar') +
             '<div class="profile-info">' +
-              '<h2>' + WF.esc(u.username) + (u.title ? '<span class="title-badge">' + WF.esc(u.title) + '</span>' : '') + '</h2>' +
+              '<h2 class="user-link">' + WF.esc(u.username) + (u.title ? '<span class="title-badge">' + WF.esc(u.title) + '</span>' : '') + '</h2>' +
               '<div class="profile-meta">加入于 ' + WF.esc(WF.fmtTime(u.created_at)) + ' · <a class="blue-link" href="user.html?id=' + encodeURIComponent(u.id) + '">查看我的公开主页</a>' + (u.role === 'admin' ? ' · 管理员账号（<a class="blue-link" href="admin.html">进入后台</a>）' : '') + '</div>' +
+              '<div class="profile-bio">' + (u.bio ? WF.esc(u.bio) : '<span class="bio-empty">还没有简介，点「编辑资料」写一句吧</span>') + '</div>' +
               '<div class="profile-stats">' +
                 '<span><b>' + (me.threadCount || 0) + '</b> 篇帖子</span>' +
                 '<span><b>' + (me.replyCount || 0) + '</b> 条回复</span>' +
               '</div>' +
             '</div>' +
-            '<button class="btn" id="logoutBtn">退出登录</button>' +
+            '<div class="profile-actions">' +
+              '<button class="btn primary small" id="editBtn">✏️ 编辑资料</button>' +
+              '<button class="btn" id="logoutBtn">退出登录</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="admin-box edit-box" id="editBox" hidden>' +
+            '<h3>✏️ 编辑资料</h3>' +
+            '<label>头像 <span class="opt">（选填，jpg/png/webp，会自动裁成正方形并压缩）</span></label>' +
+            '<div class="avatar-edit">' +
+              '<div id="avatarPreview">' + avatarHtml(u, 'avatar') + '</div>' +
+              '<div class="avatar-btns">' +
+                '<label class="img-add-btn" for="avatarFile">选择图片</label>' +
+                '<input type="file" id="avatarFile" accept="image/*" hidden>' +
+                '<button class="btn small" type="button" id="avatarClear">不用头像</button>' +
+              '</div>' +
+            '</div>' +
+            '<label for="bioInput">个人简介 <span class="opt">（最多 100 字，不能带网址）</span></label>' +
+            '<textarea id="bioInput" rows="3" maxlength="100" placeholder="介绍一下自己吧……">' + WF.esc(u.bio || '') + '</textarea>' +
+            '<div class="form-foot">' +
+              '<span class="form-msg" id="eMsg"></span>' +
+              '<div class="ops">' +
+                '<button class="btn" type="button" id="editCancel">取消</button>' +
+                '<button class="btn primary" type="button" id="editSave">保存</button>' +
+              '</div>' +
+            '</div>' +
           '</div>' +
           '<div class="reply-head"><h3>📱 登录设备</h3></div>' +
           '<div class="admin-box" id="deviceBox"><div class="loading" style="padding:10px 0">加载中…</div></div>' +
@@ -71,6 +129,46 @@
           '<div class="thread-list" id="myList"></div>';
 
         contentEl.innerHTML = html;
+
+        var editBox = document.getElementById('editBox');
+        var editBtn = document.getElementById('editBtn');
+        var eMsg = document.getElementById('eMsg');
+
+        editBtn.addEventListener('click', function () {
+          editMode = !editMode;
+          editBox.hidden = !editMode;
+          if (editMode) editBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        });
+        document.getElementById('editCancel').addEventListener('click', function () {
+          editMode = false; editBox.hidden = true; newAvatar = null;
+          document.getElementById('bioInput').value = u.bio || '';
+          document.getElementById('avatarPreview').innerHTML = avatarHtml(u, 'avatar');
+        });
+        document.getElementById('avatarFile').addEventListener('change', async function (ev) {
+          var f = ev.target.files && ev.target.files[0];
+          ev.target.value = '';
+          if (!f) return;
+          try {
+            eMsg.textContent = '正在处理头像…'; eMsg.className = 'form-msg';
+            newAvatar = await compressAvatar(f);
+            document.getElementById('avatarPreview').innerHTML = '<div class="avatar has-img"><img src="' + newAvatar + '" alt="头像预览"></div>';
+            eMsg.textContent = ''; eMsg.className = 'form-msg';
+          } catch (err) { eMsg.textContent = err.message; eMsg.className = 'form-msg err'; }
+        });
+        document.getElementById('avatarClear').addEventListener('click', function () {
+          newAvatar = '';
+          document.getElementById('avatarPreview').innerHTML = avatarHtml({ username: u.username, avatar: '' }, 'avatar');
+        });
+        document.getElementById('editSave').addEventListener('click', async function () {
+          var bio = document.getElementById('bioInput').value.trim();
+          var payload = { bio: bio };
+          if (newAvatar !== null) payload.avatar = newAvatar;
+          try {
+            eMsg.textContent = '保存中…'; eMsg.className = 'form-msg';
+            await WF.api('/api/me/profile', { method: 'POST', body: payload });
+            location.reload();
+          } catch (err) { eMsg.textContent = err.message; eMsg.className = 'form-msg err'; }
+        });
 
         var listEl = document.getElementById('myList');
         if (!threads.length) {
@@ -101,10 +199,10 @@
           if (!dl.length) {
             box.innerHTML = '<div class="empty" style="padding:10px 0">暂无设备记录</div>';
           } else {
-            box.innerHTML = dl.map(function (d) {
-              return '<div class="admin-row"><div class="grow"><b>' + WF.esc(d.label || '未知设备') + '</b>' +
-                (d.current ? ' <span class="st visible">当前设备</span>' : '') +
-                '<div class="snapshot">首次登录 ' + WF.esc(WF.fmtTime(d.first_seen)) + ' · 最近登录 ' + WF.esc(WF.fmtTime(d.last_seen)) + ' · 共登录 ' + (d.login_count || 0) + ' 次</div></div></div>';
+            box.innerHTML = dl.map(function (dd) {
+              return '<div class="admin-row"><div class="grow"><b>' + WF.esc(dd.label || '未知设备') + '</b>' +
+                (dd.current ? ' <span class="st visible">当前设备</span>' : '') +
+                '<div class="snapshot">首次登录 ' + WF.esc(WF.fmtTime(dd.first_seen)) + ' · 最近登录 ' + WF.esc(WF.fmtTime(dd.last_seen)) + ' · 共登录 ' + (dd.login_count || 0) + ' 次</div></div></div>';
             }).join('');
           }
         } catch (e) {

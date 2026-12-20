@@ -63,10 +63,11 @@
 
           var html = '' +
             '<div class="profile-card">' +
-              '<div class="avatar">' + esc((u.username || '?').slice(0, 1).toUpperCase()) + '</div>' +
+              (u.avatar ? '<div class="avatar has-img"><img src="' + esc(u.avatar) + '" alt="头像"></div>' : '<div class="avatar">' + esc((u.username || '?').slice(0, 1).toUpperCase()) + '</div>') +
               '<div class="profile-info">' +
                 '<h2 class="user-link">' + esc(u.username) + (u.title ? '<span class="title-badge">' + esc(u.title) + '</span>' : '') + '</h2>' +
                 '<div class="profile-meta">加入于 ' + esc(WF.fmtTime(u.created_at)) + '</div>' +
+                (u.bio ? '<div class="profile-bio">' + esc(u.bio) + '</div>' : '') +
                 '<div class="profile-stats">' +
                   '<span><b>' + (d.threadCount || 0) + '</b> 篇帖子</span>' +
                   '<span><b>' + (d.replyCount || 0) + '</b> 条回复</span>' +

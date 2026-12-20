@@ -188,7 +188,17 @@ textarea { resize: vertical; line-height: 1.7; }
 
 /* ===== 管理页 ===== */
 .admin-box { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; margin-bottom: 16px; }
-.admin-box h3 { font-size: 16px; margin-bottom: 10px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.admin-box h3 { font-size: 16px; margin-bottom: 10px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; cursor: pointer; user-select: none; }
+.admin-box h3::after { content: '▾'; margin-left: auto; font-size: 12px; color: var(--muted); transition: transform .15s; }
+.admin-box.collapsed h3 { margin-bottom: 0; }
+.admin-box.collapsed h3::after { transform: rotate(-90deg); }
+.admin-box.collapsed > :not(h3) { display: none; }
+.admin-toolbar { display: flex; justify-content: flex-end; gap: 8px; margin-bottom: 12px; }
+.user-detail { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--line); }
+.ud-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.ud-head .grow { flex: 1; min-width: 180px; }
+.ud-head .avatar { flex: none; }
+.review-box-buttons { display: flex; gap: 8px; flex-wrap: wrap; }
 .admin-box h3 .badge { background: var(--danger); color: #fff; font-size: 11px; padding: 1px 8px; border-radius: 999px; }
 .admin-row {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
@@ -297,6 +307,17 @@ textarea { resize: vertical; line-height: 1.7; }
 .post-img { display: block; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); background: #f1ece0; aspect-ratio: 1 / 1; }
 .post-img img { width: 100%; height: 100%; object-fit: cover; display: block; transition: .2s; }
 .post-img:hover img { transform: scale(1.04); }
+/* ===== 头像 / 简介 / 编辑资料 ===== */
+.avatar.has-img { padding: 0; overflow: hidden; background: #eee; }
+.profile-card .avatar.has-img img, .avatar.has-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.profile-bio { font-size: 13.5px; margin-top: 6px; color: var(--ink); white-space: pre-wrap; word-break: break-word; line-height: 1.65; }
+.bio-empty { color: var(--muted); }
+.profile-actions { display: flex; flex-direction: column; gap: 8px; }
+.avatar-edit { display: flex; align-items: center; gap: 14px; margin-bottom: 14px; flex-wrap: wrap; }
+.avatar-btns { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.edit-box[hidden] { display: none; }
+.admin-box .form-foot .ops { display: flex; gap: 8px; }
+
 /* ===== 个人主页 ===== */
 .user-link { color: inherit; text-decoration: none; }
 a.user-link:hover { color: var(--blue); text-decoration: underline; }

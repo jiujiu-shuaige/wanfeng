@@ -41,7 +41,12 @@
     </div>
 
     <div id="panel" hidden>
-      <div class="admin-box">
+      <div class="admin-toolbar">
+        <button class="btn small" id="collapseAll">全部收起</button>
+        <button class="btn small" id="expandAll">全部展开</button>
+      </div>
+
+      <div class="admin-box collapsed">
         <h3>⚙️ 站点设置</h3>
         <div class="admin-row">
           <div class="grow">
@@ -55,18 +60,19 @@
         </div>
       </div>
 
-      <div class="admin-box">
+      <div class="admin-box collapsed">
         <h3>🚫 禁言名单</h3>
         <div id="bans"><div class="loading" style="padding:14px 0">加载中…</div></div>
       </div>
 
       <div class="admin-box">
         <h3>👥 账号管理 <span class="badge" id="userCount" hidden></span></h3>
-        <div class="snapshot" style="margin-bottom:6px">网站上所有注册账号。可以改头衔、设/取消管理员。</div>
+        <div class="snapshot" style="margin-bottom:6px">网站上所有注册账号。可以改头衔、设/取消管理员，点「详情」查看简介、头像、登录设备和登录记录。</div>
         <div id="users"><div class="loading" style="padding:14px 0">加载中…</div></div>
+        <div id="userDetail" class="user-detail" hidden></div>
       </div>
 
-      <div class="admin-box">
+      <div class="admin-box collapsed">
         <h3>📱 管理员设备 <span class="snapshot" id="curDevice"></span></h3>
         <div class="snapshot" style="margin-bottom:6px">管理员账号只能在「已授权设备」上登录；其他设备登录会被拒绝，可在下方列表里授权。</div>
         <div id="adminDevices"><div class="loading" style="padding:14px 0">加载中…</div></div>
@@ -113,6 +119,7 @@
       var bansEl = document.getElementById('bans');
       var adminDevicesEl = document.getElementById('adminDevices');
       var usersEl = document.getElementById('users');
+      var userDetailEl = document.getElementById('userDetail');
       var replyBox = document.getElementById('replyBox');
       var replyTitle = document.getElementById('replyTitle');
       var replyList = document.getElementById('replyList');
@@ -296,10 +303,13 @@
               '<div class="grow"><b>#' + u.id + ' ' + WF.esc(u.username) + '</b>' +
                 (u.title ? '<span class="title-badge">' + WF.esc(u.title) + '</span>' : '') +
                 (isAdmin ? ' <span class="st visible">管理员</span>' : '') +
+                (u.has_avatar ? ' <span class="st hidden">有头像</span>' : '') +
+                (u.bio ? '<div class="snapshot">简介：' + WF.esc(u.bio) + '</div>' : '') +
                 '<div class="snapshot">加入于 ' + WF.esc(WF.fmtTime(u.created_at)) + ' · 帖子 ' + (u.thread_count || 0) + ' · 回复 ' + (u.reply_count || 0) +
                 ' · 设备 ' + (u.device_count || 0) + (u.last_seen ? ' · 最近登录 ' + WF.esc(u.last_device || '') + ' ' + WF.esc(WF.fmtTime(u.last_seen)) : ' · 还没登录记录') +
                 '</div></div>' +
               '<div class="ops">' +
+                '<button class="btn small primary" data-act="userDetail" data-id="' + u.id + '">详情</button>' +
                 '<button class="btn small" data-act="editTitle" data-id="' + u.id + '" data-title="' + WF.esc(u.title || '') + '">改头衔</button>' +
                 (isAdmin
                   ? '<button class="btn small danger" data-act="setRole" data-id="' + u.id + '" data-role="user">取消管理员</button>'
@@ -308,6 +318,42 @@
           }).join('');
         } catch (e) {
           usersEl.innerHTML = '<div class="empty" style="padding:14px 0">' + WF.esc(e.message) + '</div>';
+        }
+      }
+
+      async function loadUserDetail(id) {
+        userDetailEl.hidden = false;
+        userDetailEl.innerHTML = '<div class="loading" style="padding:10px 0">加载中…</div>';
+        try {
+          var d = await adminApi('/api/admin/user/' + id + '/detail');
+          var u = d.user, dvs = d.devices || [], logs = d.logs || [];
+          var av = u.avatar
+            ? '<div class="avatar has-img" style="width:52px;height:52px"><img src="' + u.avatar + '" alt="头像"></div>'
+            : '<div class="avatar" style="width:52px;height:52px;font-size:20px">' + WF.esc((u.username || '?').slice(0, 1).toUpperCase()) + '</div>';
+          var html = '<div class="ud-head">' + av +
+            '<div class="grow"><b>#' + u.id + ' ' + WF.esc(u.username) + '</b>' + (u.title ? '<span class="title-badge">' + WF.esc(u.title) + '</span>' : '') +
+            (u.role === 'admin' ? ' <span class="st visible">管理员</span>' : '') +
+            '<div class="snapshot">加入于 ' + WF.esc(WF.fmtTime(u.created_at)) + ' · 简介：' + (u.bio ? WF.esc(u.bio) : '（空）') + '</div></div>' +
+            '<button class="btn small" data-act="closeUserDetail">关闭</button></div>';
+
+          html += '<div class="snapshot" style="margin:10px 0 4px"><b>登录过的设备（' + dvs.length + '）</b></div>';
+          if (!dvs.length) html += '<div class="empty" style="padding:8px 0">还没有设备记录</div>';
+          else html += dvs.map(function (dv) {
+            return '<div class="admin-row"><div class="grow"><b>' + WF.esc(dv.label || '未知设备') + '</b><div class="snapshot">编号 ' + WF.esc(String(dv.device_id || '').slice(0, 8)) + '… · 首次 ' + WF.esc(WF.fmtTime(dv.first_seen)) + ' · 最近 ' + WF.esc(WF.fmtTime(dv.last_seen)) + ' · 共 ' + (dv.login_count || 0) + ' 次</div></div></div>';
+          }).join('');
+
+          html += '<div class="snapshot" style="margin:10px 0 4px"><b>最近登录记录（' + logs.length + '）</b></div>';
+          if (!logs.length) html += '<div class="empty" style="padding:8px 0">暂无登录记录</div>';
+          else html += logs.map(function (lg) {
+            return '<div class="admin-row"><div class="grow">' + WF.esc(lg.device_label || '未知设备') +
+              ' <span class="st ' + (lg.success ? 'visible' : 'deleted') + '">' + (lg.success ? '登录成功' : '登录失败') + '</span>' +
+              '<div class="snapshot">' + WF.esc(WF.fmtTime(lg.created_at)) + ' · 设备编号 ' + WF.esc(String(lg.device_id || '').slice(0, 8)) + '…</div></div></div>';
+          }).join('');
+
+          userDetailEl.innerHTML = html;
+          userDetailEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        } catch (e) {
+          userDetailEl.innerHTML = '<div class="empty" style="padding:10px 0">' + WF.esc(e.message) + '</div>';
         }
       }
 
@@ -361,6 +407,11 @@
           } else if (act === 'unban') {
             await adminApi('/api/admin/ban/' + btn.getAttribute('data-id') + '/remove', 'POST');
             await refreshAll();
+          } else if (act === 'userDetail') {
+            await loadUserDetail(btn.getAttribute('data-id'));
+          } else if (act === 'closeUserDetail') {
+            userDetailEl.hidden = true;
+            userDetailEl.innerHTML = '';
           } else if (act === 'editTitle') {
             var newTitle = prompt('给这个账号设置头衔（最多 12 个字，留空 = 不显示）：', btn.getAttribute('data-title') || '');
             if (newTitle === null) return;
@@ -437,6 +488,18 @@
         openThreadId = null;
         replyBox.hidden = true;
         setMsg('已退出', true);
+      });
+
+      // ===== 后台分区收起 / 展开 =====
+      panel.addEventListener('click', function (e) {
+        var h = e.target.closest('.admin-box > h3');
+        if (h) h.parentElement.classList.toggle('collapsed');
+      });
+      document.getElementById('collapseAll').addEventListener('click', function () {
+        panel.querySelectorAll('.admin-box').forEach(function (b) { b.classList.add('collapsed'); });
+      });
+      document.getElementById('expandAll').addEventListener('click', function () {
+        panel.querySelectorAll('.admin-box').forEach(function (b) { b.classList.remove('collapsed'); });
       });
 
       // 管理员账号登录 → 自动进入后台；否则尝试上次保存的口令

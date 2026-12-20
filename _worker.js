@@ -64,7 +64,7 @@ const api = {
       let pm = path.match(/^\/api\/users\/(\d+)$/);
       if (request.method === 'GET' && pm) {
         const uid = parseInt(pm[1], 10);
-        const pu = await env.DB.prepare('SELECT id, username, role, title, created_at FROM users WHERE id = ?').bind(uid).first();
+        const pu = await env.DB.prepare('SELECT id, username, role, title, avatar, bio, created_at FROM users WHERE id = ?').bind(uid).first();
         if (!pu) return json({ error: '用户不存在' }, 404, h);
         const tc = await env.DB.prepare("SELECT COUNT(*) AS c FROM threads WHERE user_id = ? AND status = 'visible'").bind(uid).first();
         const rc = await env.DB.prepare("SELECT COUNT(*) AS c FROM replies WHERE user_id = ? AND status = 'visible'").bind(uid).first();
@@ -246,7 +246,7 @@ const api = {
         const dev = getDevice(request, iph);
         const token = await createSession(env, userId, dev.id, dev.label);
         await recordLogin(env, userId, dev, iph, 1, now);
-        return json({ ok: true, token, user: { id: userId, username, role: 'user', title: '' } }, 201, h);
+        return json({ ok: true, token, user: { id: userId, username, role: 'user', title: '', avatar: '', bio: '' } }, 201, h);
       }
 
       if (request.method === 'POST' && path === '/api/auth/login') {
@@ -264,7 +264,7 @@ const api = {
           const mins = Math.max(1, Math.ceil((new Date(rec.until).getTime() - Date.now()) / 60000));
           return json({ error: '密码错误次数过多，请 ' + mins + ' 分钟后再试' }, 429, h);
         }
-        const user = await env.DB.prepare('SELECT id, username, password_hash, password_salt, role, title, created_at FROM users WHERE username = ?').bind(username).first();
+        const user = await env.DB.prepare('SELECT id, username, password_hash, password_salt, role, title, avatar, bio, created_at FROM users WHERE username = ?').bind(username).first();
         let ok = false;
         if (user) {
           const hash = await pbkdf2Hash(password, user.password_salt);
@@ -296,7 +296,7 @@ const api = {
         }
         const token = await createSession(env, user.id, dev.id, dev.label);
         await recordLogin(env, user.id, dev, iph, 1, now);
-        return json({ ok: true, token, user: { id: user.id, username: user.username, role: user.role || 'user', title: user.title || '', created_at: user.created_at } }, 200, h);
+        return json({ ok: true, token, user: { id: user.id, username: user.username, role: user.role || 'user', title: user.title || '', avatar: user.avatar || '', bio: user.bio || '', created_at: user.created_at } }, 200, h);
       }
 
       if (request.method === 'POST' && path === '/api/auth/logout') {
@@ -313,7 +313,7 @@ const api = {
         if (!user) return json({ error: '未登录' }, 401, h);
         const tc = await env.DB.prepare('SELECT COUNT(*) AS c FROM threads WHERE user_id = ?').bind(user.id).first();
         const rc = await env.DB.prepare("SELECT COUNT(*) AS c FROM replies WHERE user_id = ? AND status = 'visible'").bind(user.id).first();
-        return json({ user: { id: user.id, username: user.username, role: user.role || 'user', title: user.title || '', created_at: user.created_at }, threadCount: (tc && tc.c) || 0, replyCount: (rc && rc.c) || 0 }, 200, h);
+        return json({ user: { id: user.id, username: user.username, role: user.role || 'user', title: user.title || '', avatar: user.avatar || '', bio: user.bio || '', created_at: user.created_at }, threadCount: (tc && tc.c) || 0, replyCount: (rc && rc.c) || 0 }, 200, h);
       }
 
       if (request.method === 'GET' && path === '/api/me/threads') {
@@ -326,6 +326,33 @@ const api = {
            FROM threads t WHERE t.user_id = ? ORDER BY t.id DESC LIMIT 100`
         ).bind(user.id).all();
         return json({ list: rows.results || [] }, 200, h);
+      }
+
+      // ---------- 修改个人资料（头像 + 简介）----------
+      if (request.method === 'POST' && path === '/api/me/profile') {
+        const user = await getAuthUser(request, env);
+        if (!user) return json({ error: '请先登录' }, 401, h);
+        const body = await readJson(request);
+        const bio = clean(body.bio).slice(0, 100);
+        if (containsLink(bio)) return json({ error: '简介里不能带网址链接' }, 400, h);
+        let avatar = null;
+        if (body.avatar !== undefined) {
+          if (body.avatar === '' || body.avatar === null) {
+            avatar = '';
+          } else {
+            const am = String(body.avatar).match(/^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/);
+            if (!am) return json({ error: '头像格式不支持（只支持 jpg / png / webp）' }, 400, h);
+            if (am[2].length > 80000) return json({ error: '头像太大了（处理后不能超过约 60KB）' }, 400, h);
+            avatar = String(body.avatar);
+          }
+        }
+        if (avatar !== null) {
+          await env.DB.prepare('UPDATE users SET avatar = ?, bio = ? WHERE id = ?').bind(avatar, bio, user.id).run();
+        } else {
+          await env.DB.prepare('UPDATE users SET bio = ? WHERE id = ?').bind(bio, user.id).run();
+        }
+        const nu = await env.DB.prepare('SELECT id, username, role, title, avatar, bio, created_at FROM users WHERE id = ?').bind(user.id).first();
+        return json({ ok: true, user: nu }, 200, h);
       }
 
       // ---------- 帖子图片 ----------
@@ -501,7 +528,8 @@ const api = {
       // ----- 账号管理 -----
       if (request.method === 'GET' && path === '/api/admin/users') {
         const rows = await env.DB.prepare(
-          `SELECT u.id, u.username, u.role, u.title, u.created_at,
+          `SELECT u.id, u.username, u.role, u.title, u.bio, u.created_at,
+                  CASE WHEN LENGTH(COALESCE(u.avatar, '')) > 0 THEN 1 ELSE 0 END AS has_avatar, LENGTH(COALESCE(u.avatar, '')) AS avatar_size,
                   (SELECT COUNT(*) FROM threads t WHERE t.user_id = u.id) AS thread_count,
                   (SELECT COUNT(*) FROM replies r WHERE r.user_id = u.id AND r.status = 'visible') AS reply_count,
                   (SELECT COUNT(*) FROM devices d WHERE d.user_id = u.id) AS device_count,
@@ -510,6 +538,16 @@ const api = {
            FROM users u ORDER BY u.id ASC LIMIT 500`
         ).all();
         return json({ list: rows.results || [] }, 200, h);
+      }
+
+      let udm = path.match(/^\/api\/admin\/user\/(\d+)\/detail$/);
+      if (request.method === 'GET' && udm) {
+        const uid = parseInt(udm[1], 10);
+        const uu = await env.DB.prepare('SELECT id, username, role, title, avatar, bio, created_at FROM users WHERE id = ?').bind(uid).first();
+        if (!uu) return json({ error: '账号不存在' }, 404, h);
+        const dv = await env.DB.prepare('SELECT device_id, label, user_agent, first_seen, last_seen, login_count FROM devices WHERE user_id = ? ORDER BY last_seen DESC LIMIT 30').bind(uid).all();
+        const lg = await env.DB.prepare('SELECT device_id, device_label, user_agent, success, created_at FROM login_logs WHERE user_id = ? ORDER BY id DESC LIMIT 30').bind(uid).all();
+        return json({ user: uu, devices: dv.results || [], logs: lg.results || [] }, 200, h);
       }
 
       let um = path.match(/^\/api\/admin\/user\/(\d+)\/role$/);
@@ -746,7 +784,7 @@ async function getAuthUser(request, env) {
   const th = await sha256Hex(token);
   const now = new Date().toISOString();
   const row = await env.DB.prepare(
-    'SELECT u.id, u.username, u.role, u.title, u.created_at, s.device_id AS session_device FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?'
+    'SELECT u.id, u.username, u.role, u.title, u.avatar, u.bio, u.created_at, s.device_id AS session_device FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?'
   ).bind(th, now).first();
   if (!row) return null;
   // 管理员账号：只允许在指定设备上使用

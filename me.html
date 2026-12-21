@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>我的账号 · 晚风信箱</title>
+  <title>我的账号 · 晚风入五中</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -12,7 +12,7 @@
       <a class="brand" href="index.html">
         <div class="moon"></div>
         <div>
-          <h1 data-site-name>晚风信箱</h1>
+          <h1 data-site-name>晚风入五中</h1>
           <div class="sub" data-site-slogan>校园贴吧 · 匿名发帖 · 自由回复</div>
         </div>
       </a>
@@ -80,6 +80,7 @@
         }
         var u = me.user;
         var threads = [];
+        var dvP = WF.api('/api/me/devices').catch(function (err) { return { error: err.message }; });
         try {
           var d = await WF.api('/api/me/threads');
           threads = d.list || [];
@@ -192,23 +193,72 @@
           });
         }
 
-        try {
-          var dv = await WF.api('/api/me/devices');
-          var box = document.getElementById('deviceBox');
-          var dl = dv.list || [];
-          if (!dl.length) {
-            box.innerHTML = '<div class="empty" style="padding:10px 0">暂无设备记录</div>';
-          } else {
-            box.innerHTML = dl.map(function (dd) {
-              return '<div class="admin-row"><div class="grow"><b>' + WF.esc(dd.label || '未知设备') + '</b>' +
-                (dd.current ? ' <span class="st visible">当前设备</span>' : '') +
-                '<div class="snapshot">首次登录 ' + WF.esc(WF.fmtTime(dd.first_seen)) + ' · 最近登录 ' + WF.esc(WF.fmtTime(dd.last_seen)) + ' · 共登录 ' + (dd.login_count || 0) + ' 次</div></div></div>';
+        var deviceBox = document.getElementById('deviceBox');
+
+        function renderDevices(dv) {
+          if (!dv || dv.error) {
+            deviceBox.innerHTML = '<div class="empty" style="padding:10px 0">' + WF.esc((dv && dv.error) || '加载失败') + '</div>';
+            return;
+          }
+          var allowed = dv.allowed || [], dl = dv.list || [], at = dv.attempts || [];
+          var html = '';
+          html += '<div class="admin-row"><div class="grow"><b>设备锁</b> <span class="st ' + (dv.device_lock ? 'visible' : 'hidden') + '">' + (dv.device_lock ? '已开启' : '未开启') + '</span>' +
+            '<div class="snapshot">' + (dv.device_lock ? '已开启：只有下面「已授权设备」能登录这个账号。' : '开启后只有已授权设备能登录这个账号（当前设备会自动加入已授权）。') + '</div></div>' +
+            '<div class="ops"><button class="btn small ' + (dv.device_lock ? '' : 'primary') + '" data-dact="toggleLock" data-to="' + (dv.device_lock ? 0 : 1) + '">' + (dv.device_lock ? '关闭设备锁' : '开启设备锁') + '</button></div></div>';
+
+          html += '<div class="snapshot" style="margin:10px 0 4px"><b>已授权设备（' + allowed.length + '）</b></div>';
+          if (!allowed.length) html += '<div class="snapshot">还没有授权设备' + (dv.device_lock ? '' : '（开启设备锁时会自动授权当前设备）') + '</div>';
+          else html += allowed.map(function (a) {
+            return '<div class="admin-row"><div class="grow"><b>' + WF.esc(a.label || '未知设备') + '</b>' + (a.device_id === dv.current.device_id ? ' <span class="st visible">当前设备</span>' : '') +
+              '<div class="snapshot">编号 ' + WF.esc(String(a.device_id).slice(0, 8)) + '… · 授权于 ' + WF.esc(WF.fmtTime(a.added_at)) + '</div></div>' +
+              '<div class="ops"><button class="btn small danger" data-dact="remove" data-did="' + WF.esc(a.device_id) + '">移除授权</button></div></div>';
+          }).join('');
+
+          html += '<div class="snapshot" style="margin:10px 0 4px"><b>登录过的设备（' + dl.length + '）</b></div>';
+          if (!dl.length) html += '<div class="snapshot">暂无设备记录</div>';
+          else html += dl.map(function (dd) {
+            return '<div class="admin-row"><div class="grow"><b>' + WF.esc(dd.label || '未知设备') + '</b>' +
+              (dd.current ? ' <span class="st visible">当前设备</span>' : '') + (dd.allowed ? ' <span class="st hidden">已授权</span>' : '') +
+              '<div class="snapshot">首次 ' + WF.esc(WF.fmtTime(dd.first_seen)) + ' · 最近 ' + WF.esc(WF.fmtTime(dd.last_seen)) + ' · 共登录 ' + (dd.login_count || 0) + ' 次</div></div>' +
+              '<div class="ops">' + (dd.allowed ? '' : '<button class="btn small primary" data-dact="add" data-did="' + WF.esc(dd.device_id) + '" data-label="' + WF.esc(dd.label || '') + '">授权</button>') + '</div></div>';
+          }).join('');
+
+          var others = at.filter(function (x) { return !x.allowed; });
+          if (others.length) {
+            html += '<div class="snapshot" style="margin:10px 0 4px"><b>尝试登录被拒的设备</b></div>';
+            html += others.map(function (x) {
+              return '<div class="admin-row"><div class="grow"><b>' + WF.esc(x.label || '未知设备') + '</b><div class="snapshot">编号 ' + WF.esc(x.short || '') + '… · 最近 ' + WF.esc(WF.fmtTime(x.last_at)) + ' · ' + (x.logins || 0) + ' 次</div></div>' +
+                '<div class="ops"><button class="btn small primary" data-dact="add" data-did="' + WF.esc(x.device_id) + '" data-label="' + WF.esc(x.label || '') + '">授权此设备</button></div></div>';
             }).join('');
           }
-        } catch (e) {
-          var box2 = document.getElementById('deviceBox');
-          if (box2) box2.innerHTML = '<div class="empty" style="padding:10px 0">' + WF.esc(e.message) + '</div>';
+          deviceBox.innerHTML = html;
         }
+
+        async function refreshDevices() {
+          renderDevices(await WF.api('/api/me/devices').catch(function (err) { return { error: err.message }; }));
+        }
+
+        deviceBox.addEventListener('click', async function (ev) {
+          var b = ev.target.closest('button[data-dact]');
+          if (!b) return;
+          var act = b.getAttribute('data-dact');
+          try {
+            if (act === 'toggleLock') {
+              var to = b.getAttribute('data-to') === '1';
+              if (to && !confirm('开启后只有已授权设备能登录这个账号，确定开启吗？')) return;
+              await WF.api('/api/me/device-lock', { method: 'POST', body: { enabled: to ? 1 : 0 } });
+              WF.invalidateMe();
+            } else if (act === 'add') {
+              await WF.api('/api/me/devices/add', { method: 'POST', body: { deviceId: b.getAttribute('data-did'), label: b.getAttribute('data-label') } });
+            } else if (act === 'remove') {
+              if (!confirm('确定移除这台设备的授权吗？')) return;
+              await WF.api('/api/me/devices/remove', { method: 'POST', body: { deviceId: b.getAttribute('data-did') } });
+            }
+            await refreshDevices();
+          } catch (err) { alert(err.message); }
+        });
+
+        renderDevices(await dvP);
 
         document.getElementById('logoutBtn').addEventListener('click', async function () {
           await WF.logout();

@@ -37,8 +37,10 @@
     },
     setToken: function (t) {
       try { if (t) localStorage.setItem(TOKEN_KEY, t); else localStorage.removeItem(TOKEN_KEY); } catch (e) {}
+      this.invalidateMe();
     },
     clearToken: function () { this.setToken(''); },
+    invalidateMe: function () { try { sessionStorage.removeItem('wf_me'); } catch (e) {} },
 
     // 调用后端 API
     api: async function (path, options) {
@@ -74,11 +76,23 @@
       return data || {};
     },
 
-    // 获取当前登录用户信息（没登录返回 null）
-    getMe: async function () {
-      if (!this.getToken()) return null;
+    // 获取当前登录用户信息（30 秒本地缓存，减少请求）
+    getMe: async function (force) {
+      var token = this.getToken();
+      if (!token) return null;
       try {
-        return await this.api('/api/auth/me');
+        if (!force) {
+          var raw = sessionStorage.getItem('wf_me');
+          if (raw) {
+            var c = JSON.parse(raw);
+            if (c && c.t === token && Date.now() - c.at < 30000) return c.d;
+          }
+        }
+      } catch (e) {}
+      try {
+        var d = await this.api('/api/auth/me');
+        try { sessionStorage.setItem('wf_me', JSON.stringify({ t: token, at: Date.now(), d: d })); } catch (e2) {}
+        return d;
       } catch (e) {
         if (e.status === 401) { this.clearToken(); return null; }
         return null;
@@ -139,7 +153,7 @@
 
     applySite: function () {
       var c = window.CONFIG || {};
-      document.querySelectorAll('[data-site-name]').forEach(function (el) { el.textContent = c.siteName || '晚风信箱'; });
+      document.querySelectorAll('[data-site-name]').forEach(function (el) { el.textContent = c.siteName || '晚风入五中'; });
       document.querySelectorAll('[data-site-slogan]').forEach(function (el) { el.textContent = c.slogan || ''; });
       document.querySelectorAll('[data-site-notice]').forEach(function (el) {
         if (c.notice) { el.textContent = c.notice; el.hidden = false; }
@@ -149,6 +163,25 @@
       });
       var y = document.getElementById('year');
       if (y) y.textContent = new Date().getFullYear();
+      if (window.WF && window.WF.injectMobileNav) window.WF.injectMobileNav();
+    },
+
+    // 手机端底部导航：一键回首页 / 上一步 / 个人中心
+    injectMobileNav: function () {
+      if (document.getElementById('wfMobileNav')) return;
+      var nav = document.createElement('nav');
+      nav.id = 'wfMobileNav';
+      nav.className = 'mobile-nav';
+      nav.innerHTML = '<button type="button" data-nav="home">🏠 首页</button><button type="button" data-nav="back">← 上一步</button><button type="button" data-nav="me">👤 我的</button>';
+      document.body.appendChild(nav);
+      nav.addEventListener('click', function (e) {
+        var b = e.target.closest('button[data-nav]');
+        if (!b) return;
+        var k = b.getAttribute('data-nav');
+        if (k === 'home') location.href = 'index.html';
+        else if (k === 'me') location.href = window.WF.getToken() ? 'me.html' : 'login.html?next=me.html';
+        else { if (history.length > 1) history.back(); else location.href = 'index.html'; }
+      });
     },
 
     getNickname: function () {

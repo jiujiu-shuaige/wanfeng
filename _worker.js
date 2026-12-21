@@ -1,9 +1,9 @@
-// ===== 晚风信箱 · 贴吧版 后端 v2（Cloudflare Worker + D1）=====
+// ===== 晚风入五中 · 贴吧版 后端 v2（Cloudflare Worker + D1）=====
 // 绑定：D1 数据库，变量名 DB
 // Secret：ADMIN_TOKEN（管理员口令，自己定一个长一点的）
 // 可选环境变量：BANNED_WORDS（额外屏蔽词，用逗号分隔）、ALLOWED_ORIGIN（默认 *）
 
-const TAGS = ['闲聊', '悄悄话', '感谢', '祝福', '寻物', '点歌', '学习'];
+const TAGS = ['闲聊', '悄悄话', '感谢', '祝福', '寻物', '点歌', '学习', '投票'];
 const DEFAULT_BANNED = ['代写作业', '刷单', '博彩', '赌博', '约炮', '裸聊'];
 
 const api = {
@@ -23,7 +23,7 @@ const api = {
 
       // ---------- 公开接口 ----------
       if (request.method === 'GET' && path === '/api/health') {
-        return json({ ok: true, name: '晚风信箱 API', version: 2 }, 200, h);
+        return json({ ok: true, name: '晚风入五中 API', version: 2 }, 200, h);
       }
 
       if (request.method === 'GET' && path === '/api/posts') {
@@ -57,7 +57,8 @@ const api = {
         const totalRow = await env.DB.prepare(`SELECT COUNT(*) AS c FROM threads t WHERE ${where}`).bind(...binds).first();
         const total = (totalRow && totalRow.c) || 0;
         const list = rows.results || [];
-        return json({ list, total, page, limit, hasMore: offset + list.length < total }, 200, h);
+        const cacheH = Object.assign({}, h, { 'Cache-Control': 'public, max-age=10, stale-while-revalidate=20' });
+        return json({ list, total, page, limit, hasMore: offset + list.length < total }, 200, cacheH);
       }
 
       // ---------- 公开个人主页 ----------
@@ -108,9 +109,37 @@ const api = {
         delete thread.user_id;
         thread.like_count = (likeCount && likeCount.c) || 0;
         thread.liked = !!liked;
-        const imgRows = await env.DB.prepare('SELECT id FROM images WHERE thread_id = ? ORDER BY id ASC').bind(id).all();
-        thread.images = (imgRows.results || []).map(function (x) { return { id: x.id, url: '/api/images/' + x.id }; });
-        return json({ thread, replies: replies.results || [] }, 200, h);
+        const imgRows = await env.DB.prepare('SELECT id, reply_id FROM images WHERE thread_id = ? ORDER BY id ASC').bind(id).all();
+        const allImgs = imgRows.results || [];
+        thread.images = allImgs.filter(function (x) { return !x.reply_id; }).map(function (x) { return { id: x.id, url: '/api/images/' + x.id }; });
+        const repList = replies.results || [];
+        for (let ri = 0; ri < repList.length; ri++) {
+          repList[ri].images = allImgs.filter(function (x) { return x.reply_id === repList[ri].id; }).map(function (x) { return { id: x.id, url: '/api/images/' + x.id }; });
+        }
+
+        // 投票（如果有）
+        let poll = null;
+        const prow = await env.DB.prepare('SELECT id, question, ends_at, created_at FROM polls WHERE thread_id = ?').bind(id).first();
+        if (prow) {
+          const opts = await env.DB.prepare('SELECT id, text FROM poll_options WHERE poll_id = ? ORDER BY sort ASC, id ASC').bind(prow.id).all();
+          const counts = await env.DB.prepare('SELECT option_id, COUNT(*) AS c FROM poll_votes WHERE poll_id = ? GROUP BY option_id').bind(prow.id).all();
+          const cmap = {};
+          let total = 0;
+          (counts.results || []).forEach(function (r) { cmap[r.option_id] = r.c; total += r.c; });
+          let myVote = null;
+          const pme = await getAuthUser(request, env);
+          if (pme) {
+            const mv = await env.DB.prepare('SELECT option_id FROM poll_votes WHERE poll_id = ? AND user_id = ?').bind(prow.id, pme.id).first();
+            if (mv) myVote = mv.option_id;
+          }
+          poll = {
+            id: prow.id, question: prow.question, ends_at: prow.ends_at, created_at: prow.created_at,
+            ended: !!(prow.ends_at && prow.ends_at <= now),
+            total: total, votedOptionId: myVote,
+            options: (opts.results || []).map(function (o) { return { id: o.id, text: o.text, count: cmap[o.id] || 0 }; })
+          };
+        }
+        return json({ thread, replies: repList, poll: poll }, 200, h);
       }
 
       if (request.method === 'POST' && path === '/api/posts') {
@@ -143,7 +172,7 @@ const api = {
         ).bind(title, content, tag, nickname, iph, status, now, user.id).run();
         const newId = res.meta.last_row_id;
         for (let i = 0; i < imgs.list.length; i++) {
-          await env.DB.prepare('INSERT INTO images (thread_id, user_id, mime, data, created_at) VALUES (?, ?, ?, ?, ?)')
+          await env.DB.prepare('INSERT INTO images (thread_id, user_id, reply_id, mime, data, created_at) VALUES (?, ?, NULL, ?, ?, ?)')
             .bind(newId, user.id, imgs.list[i].mime, imgs.list[i].b64, now).run();
         }
         return json({ ok: true, id: newId, nickname, pending, imageCount: imgs.list.length }, 201, h);
@@ -163,8 +192,10 @@ const api = {
         if (!user) return json({ error: '请先登录再回复' }, 401, h);
         const content = clean(body.content);
         const nickname = user.username;
+        const rimgs = parseImages(body.images);
+        if (rimgs.error) return json({ error: rimgs.error }, 400, h);
 
-        if (!content) return json({ error: '回复不能为空' }, 400, h);
+        if (!content && !rimgs.list.length) return json({ error: '回复不能为空' }, 400, h);
         if (content.length > 500) return json({ error: '回复最多 500 字' }, 400, h);
         if (containsLink(content)) return json({ error: '回复里不能带网址链接' }, 400, h);
         if (findBanned(content, env)) return json({ error: '内容包含不允许的词，请修改后再发' }, 400, h);
@@ -185,7 +216,12 @@ const api = {
         const res = await env.DB.prepare(
           'INSERT INTO replies (thread_id, content, nickname, ip_hash, reply_to, status, created_at, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
         ).bind(id, content, nickname, iph, replyTo, status, now, user.id).run();
-        return json({ ok: true, id: res.meta.last_row_id, nickname, pending }, 201, h);
+        const replyId = res.meta.last_row_id;
+        for (let i = 0; i < rimgs.list.length; i++) {
+          await env.DB.prepare('INSERT INTO images (thread_id, user_id, reply_id, mime, data, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+            .bind(id, user.id, replyId, rimgs.list[i].mime, rimgs.list[i].b64, now).run();
+        }
+        return json({ ok: true, id: replyId, nickname, pending, imageCount: rimgs.list.length }, 201, h);
       }
 
       m = path.match(/^\/api\/posts\/(\d+)\/like$/);
@@ -201,6 +237,28 @@ const api = {
         }
         const c = await env.DB.prepare('SELECT COUNT(*) AS c FROM likes WHERE thread_id = ?').bind(id).first();
         return json({ ok: true, liked: !exist, like_count: (c && c.c) || 0 }, 200, h);
+      }
+
+      // ---------- 投票 ----------
+      let vtm = path.match(/^\/api\/posts\/(\d+)\/vote$/);
+      if (request.method === 'POST' && vtm) {
+        const tid = parseInt(vtm[1], 10);
+        const user = await getAuthUser(request, env);
+        if (!user) return json({ error: '请先登录再投票' }, 401, h);
+        const th = await env.DB.prepare("SELECT id FROM threads WHERE id = ? AND status = 'visible'").bind(tid).first();
+        if (!th) return json({ error: '帖子不存在或已被删除' }, 404, h);
+        const pol = await env.DB.prepare('SELECT id, ends_at FROM polls WHERE thread_id = ?').bind(tid).first();
+        if (!pol) return json({ error: '投票不存在' }, 404, h);
+        if (pol.ends_at && pol.ends_at <= now) return json({ error: '投票已截止' }, 400, h);
+        const body = await readJson(request);
+        const optId = parseInt(body.optionId, 10);
+        const opt = await env.DB.prepare('SELECT id FROM poll_options WHERE id = ? AND poll_id = ?').bind(optId, pol.id).first();
+        if (!opt) return json({ error: '选项不对' }, 400, h);
+        const existed = await env.DB.prepare('SELECT 1 AS x FROM poll_votes WHERE poll_id = ? AND user_id = ?').bind(pol.id, user.id).first();
+        if (existed) return json({ error: '你已经投过票了' }, 400, h);
+        await env.DB.prepare('INSERT INTO poll_votes (poll_id, option_id, user_id, created_at) VALUES (?, ?, ?, ?)')
+          .bind(pol.id, optId, user.id, now).run();
+        return json({ ok: true }, 200, h);
       }
 
       if (request.method === 'POST' && path === '/api/reports') {
@@ -268,7 +326,7 @@ const api = {
           const mins = Math.max(1, Math.ceil((new Date(rec.until).getTime() - Date.now()) / 60000));
           return json({ error: '密码错误次数过多，请 ' + mins + ' 分钟后再试' }, 429, h);
         }
-        const user = await env.DB.prepare('SELECT id, username, password_hash, password_salt, role, title, avatar, bio, created_at FROM users WHERE username = ?').bind(username).first();
+        const user = await env.DB.prepare('SELECT id, username, password_hash, password_salt, role, title, avatar, bio, device_lock, created_at FROM users WHERE username = ?').bind(username).first();
         let ok = false;
         if (user) {
           const hash = await pbkdf2Hash(password, user.password_salt);
@@ -286,16 +344,16 @@ const api = {
         if (lockRow) await env.DB.prepare('DELETE FROM settings WHERE key = ?').bind(lockKey).run();
 
         const dev = getDevice(request, iph);
-        if (user.role === 'admin') {
-          const allowed = await env.DB.prepare('SELECT device_id FROM admin_devices').all();
+        if (user.device_lock) {
+          const allowed = await env.DB.prepare('SELECT device_id FROM allowed_devices WHERE user_id = ?').bind(user.id).all();
           const ids = (allowed.results || []).map(function (r) { return r.device_id; });
           if (ids.length === 0) {
-            // 首次登录：自动把当前设备绑定为管理员指定设备
-            await env.DB.prepare('INSERT OR IGNORE INTO admin_devices (device_id, label, user_agent, added_at) VALUES (?, ?, ?, ?)')
-              .bind(dev.id, dev.label, dev.ua, now).run();
+            // 第一次开启设备锁后的首次登录：自动把当前设备设为已授权
+            await env.DB.prepare('INSERT OR IGNORE INTO allowed_devices (user_id, device_id, label, added_at) VALUES (?, ?, ?, ?)')
+              .bind(user.id, dev.id, dev.label, now).run();
           } else if (ids.indexOf(dev.id) === -1) {
             await recordLogin(env, user.id, dev, iph, 0, now);
-            return json({ error: '该管理员账号只能在指定设备登录，当前设备未授权（设备编号 ' + dev.id.slice(0, 8) + '…）。请在已授权的设备上登录后台，到「管理员设备」里授权这台设备。' }, 403, h);
+            return json({ error: '该账号已开启设备锁，当前设备未授权（设备编号 ' + dev.id.slice(0, 8) + '…）。请在已授权的设备上登录，到「个人中心 → 登录设备」或联系管理员授权这台设备。' }, 403, h);
           }
         }
         const token = await createSession(env, user.id, dev.id, dev.label);
@@ -317,7 +375,7 @@ const api = {
         if (!user) return json({ error: '未登录' }, 401, h);
         const tc = await env.DB.prepare('SELECT COUNT(*) AS c FROM threads WHERE user_id = ?').bind(user.id).first();
         const rc = await env.DB.prepare("SELECT COUNT(*) AS c FROM replies WHERE user_id = ? AND status = 'visible'").bind(user.id).first();
-        return json({ user: { id: user.id, username: user.username, role: user.role || 'user', title: user.title || '', avatar: user.avatar || '', bio: user.bio || '', created_at: user.created_at }, threadCount: (tc && tc.c) || 0, replyCount: (rc && rc.c) || 0 }, 200, h);
+        return json({ user: { id: user.id, username: user.username, role: user.role || 'user', title: user.title || '', avatar: user.avatar || '', bio: user.bio || '', device_lock: user.device_lock ? 1 : 0, created_at: user.created_at }, threadCount: (tc && tc.c) || 0, replyCount: (rc && rc.c) || 0 }, 200, h);
       }
 
       if (request.method === 'GET' && path === '/api/me/threads') {
@@ -380,26 +438,80 @@ const api = {
         });
       }
 
-      // ---------- 我的登录设备 ----------
+      // ---------- 我的登录设备 + 设备锁 ----------
       if (request.method === 'GET' && path === '/api/me/devices') {
         const user = await getAuthUser(request, env);
         if (!user) return json({ error: '未登录' }, 401, h);
         const dev = getDevice(request, iph);
+        const al = await env.DB.prepare('SELECT device_id, label, added_at FROM allowed_devices WHERE user_id = ? ORDER BY added_at ASC').bind(user.id).all();
+        const allowedIds = {};
+        (al.results || []).forEach(function (a) { allowedIds[a.device_id] = 1; });
         const rows = await env.DB.prepare(
           'SELECT device_id, label, user_agent, first_seen, last_seen, login_count FROM devices WHERE user_id = ? ORDER BY last_seen DESC LIMIT 50'
         ).bind(user.id).all();
         const list = (rows.results || []).map(function (r) {
           return {
+            device_id: r.device_id,
             short: String(r.device_id || '').slice(0, 8),
             label: r.label,
             user_agent: r.user_agent,
             first_seen: r.first_seen,
             last_seen: r.last_seen,
             login_count: r.login_count || 0,
-            current: r.device_id === dev.id
+            current: r.device_id === dev.id,
+            allowed: !!allowedIds[r.device_id]
           };
         });
-        return json({ current: { short: dev.id.slice(0, 8), label: dev.label }, list: list }, 200, h);
+        const at = await env.DB.prepare(
+          "SELECT device_id, MAX(device_label) AS label, MAX(created_at) AS last_at, COUNT(*) AS logins FROM login_logs WHERE user_id = ? AND success = 0 GROUP BY device_id ORDER BY last_at DESC LIMIT 20"
+        ).bind(user.id).all();
+        const attempts = (at.results || []).map(function (a) {
+          return { device_id: a.device_id, short: String(a.device_id || '').slice(0, 8), label: a.label || '未知设备', last_at: a.last_at, logins: a.logins || 0, allowed: !!allowedIds[a.device_id] };
+        });
+        return json({
+          current: { device_id: dev.id, short: dev.id.slice(0, 8), label: dev.label },
+          device_lock: user.device_lock ? 1 : 0,
+          allowed: al.results || [],
+          list: list, attempts: attempts
+        }, 200, h);
+      }
+
+      if (request.method === 'POST' && path === '/api/me/device-lock') {
+        const user = await getAuthUser(request, env);
+        if (!user) return json({ error: '请先登录' }, 401, h);
+        const body = await readJson(request);
+        const en = Number(body.enabled) ? 1 : 0;
+        await env.DB.prepare('UPDATE users SET device_lock = ? WHERE id = ?').bind(en, user.id).run();
+        if (en) {
+          const cnt = await env.DB.prepare('SELECT COUNT(*) AS c FROM allowed_devices WHERE user_id = ?').bind(user.id).first();
+          if (!cnt || !cnt.c) {
+            const dev = getDevice(request, iph);
+            await env.DB.prepare('INSERT OR IGNORE INTO allowed_devices (user_id, device_id, label, added_at) VALUES (?, ?, ?, ?)')
+              .bind(user.id, dev.id, dev.label, now).run();
+          }
+        }
+        return json({ ok: true, device_lock: en }, 200, h);
+      }
+
+      if (request.method === 'POST' && path === '/api/me/devices/add') {
+        const user = await getAuthUser(request, env);
+        if (!user) return json({ error: '请先登录' }, 401, h);
+        const body = await readJson(request);
+        const did = clean(body.deviceId).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+        if (!did) return json({ error: '设备编号不对' }, 400, h);
+        const label = clean(body.label).slice(0, 40) || '未命名设备';
+        await env.DB.prepare('INSERT OR REPLACE INTO allowed_devices (user_id, device_id, label, added_at) VALUES (?, ?, ?, ?)')
+          .bind(user.id, did, label, now).run();
+        return json({ ok: true }, 200, h);
+      }
+
+      if (request.method === 'POST' && path === '/api/me/devices/remove') {
+        const user = await getAuthUser(request, env);
+        if (!user) return json({ error: '请先登录' }, 401, h);
+        const body = await readJson(request);
+        const did = clean(body.deviceId).slice(0, 64);
+        await env.DB.prepare('DELETE FROM allowed_devices WHERE user_id = ? AND device_id = ?').bind(user.id, did).run();
+        return json({ ok: true }, 200, h);
       }
 
       // ---------- 管理接口 ----------
@@ -532,7 +644,7 @@ const api = {
       // ----- 账号管理 -----
       if (request.method === 'GET' && path === '/api/admin/users') {
         const rows = await env.DB.prepare(
-          `SELECT u.id, u.username, u.role, u.title, u.bio, u.created_at,
+          `SELECT u.id, u.username, u.role, u.title, u.bio, u.device_lock, u.created_at,
                   CASE WHEN LENGTH(COALESCE(u.avatar, '')) > 0 THEN 1 ELSE 0 END AS has_avatar, LENGTH(COALESCE(u.avatar, '')) AS avatar_size,
                   (SELECT COUNT(*) FROM threads t WHERE t.user_id = u.id) AS thread_count,
                   (SELECT COUNT(*) FROM replies r WHERE r.user_id = u.id AND r.status = 'visible') AS reply_count,
@@ -547,11 +659,19 @@ const api = {
       let udm = path.match(/^\/api\/admin\/user\/(\d+)\/detail$/);
       if (request.method === 'GET' && udm) {
         const uid = parseInt(udm[1], 10);
-        const uu = await env.DB.prepare('SELECT id, username, role, title, avatar, bio, created_at FROM users WHERE id = ?').bind(uid).first();
+        const uu = await env.DB.prepare('SELECT id, username, role, title, avatar, bio, device_lock, created_at FROM users WHERE id = ?').bind(uid).first();
         if (!uu) return json({ error: '账号不存在' }, 404, h);
+        const al = await env.DB.prepare('SELECT device_id, label, added_at FROM allowed_devices WHERE user_id = ? ORDER BY added_at ASC').bind(uid).all();
+        const allowedIds = {};
+        (al.results || []).forEach(function (a) { allowedIds[a.device_id] = 1; });
         const dv = await env.DB.prepare('SELECT device_id, label, user_agent, first_seen, last_seen, login_count FROM devices WHERE user_id = ? ORDER BY last_seen DESC LIMIT 30').bind(uid).all();
+        const devs = (dv.results || []).map(function (d) { return Object.assign({ allowed: !!allowedIds[d.device_id] }, d); });
+        const at = await env.DB.prepare(
+          'SELECT device_id, MAX(device_label) AS label, MAX(created_at) AS last_at, COUNT(*) AS logins FROM login_logs WHERE user_id = ? AND success = 0 GROUP BY device_id ORDER BY last_at DESC LIMIT 20'
+        ).bind(uid).all();
+        const attempts = (at.results || []).map(function (a) { return { device_id: a.device_id, label: a.label || '未知设备', last_at: a.last_at, logins: a.logins || 0, allowed: !!allowedIds[a.device_id] }; });
         const lg = await env.DB.prepare('SELECT device_id, device_label, user_agent, success, created_at FROM login_logs WHERE user_id = ? ORDER BY id DESC LIMIT 30').bind(uid).all();
-        return json({ user: uu, devices: dv.results || [], logs: lg.results || [] }, 200, h);
+        return json({ user: uu, allowed: al.results || [], devices: devs, attempts: attempts, logs: lg.results || [] }, 200, h);
       }
 
       let um = path.match(/^\/api\/admin\/user\/(\d+)\/role$/);
@@ -580,38 +700,95 @@ const api = {
         return json({ ok: true }, 200, h);
       }
 
-      // ----- 管理员指定设备 -----
-      if (request.method === 'GET' && path === '/api/admin/devices') {
-        const dev = getDevice(request, iph);
-        const allowed = await env.DB.prepare('SELECT device_id, label, user_agent, added_at FROM admin_devices ORDER BY added_at ASC').all();
-        const seen = await env.DB.prepare(
-          `SELECT device_id, MAX(device_label) AS label, MAX(user_agent) AS user_agent, MAX(created_at) AS last_at, COUNT(*) AS logins, MIN(success) AS all_ok
-           FROM login_logs WHERE user_id IN (SELECT id FROM users WHERE role = 'admin') GROUP BY device_id ORDER BY last_at DESC LIMIT 100`
-        ).all();
-        return json({
-          current: { device_id: dev.id, short: dev.id.slice(0, 8), label: dev.label },
-          allowed: allowed.results || [],
-          seen: seen.results || []
-        }, 200, h);
+      // ----- 按账号控制设备锁 -----
+      let dlk = path.match(/^\/api\/admin\/user\/(\d+)\/device-lock$/);
+      if (request.method === 'POST' && dlk) {
+        const uid = parseInt(dlk[1], 10);
+        const body = await readJson(request);
+        const en = Number(body.enabled) ? 1 : 0;
+        const target = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(uid).first();
+        if (!target) return json({ error: '账号不存在' }, 404, h);
+        await env.DB.prepare('UPDATE users SET device_lock = ? WHERE id = ?').bind(en, uid).run();
+        if (en) {
+          const cnt = await env.DB.prepare('SELECT COUNT(*) AS c FROM allowed_devices WHERE user_id = ?').bind(uid).first();
+          if (!cnt || !cnt.c) {
+            const lastDev = await env.DB.prepare('SELECT device_id, label FROM devices WHERE user_id = ? ORDER BY last_seen DESC LIMIT 1').bind(uid).first();
+            if (lastDev) {
+              await env.DB.prepare('INSERT OR IGNORE INTO allowed_devices (user_id, device_id, label, added_at) VALUES (?, ?, ?, ?)')
+                .bind(uid, lastDev.device_id, lastDev.label || '未知设备', now).run();
+            }
+          }
+        }
+        return json({ ok: true, device_lock: en }, 200, h);
       }
 
-      if (request.method === 'POST' && path === '/api/admin/devices/add') {
+      let adadd = path.match(/^\/api\/admin\/user\/(\d+)\/devices\/add$/);
+      if (request.method === 'POST' && adadd) {
+        const uid = parseInt(adadd[1], 10);
         const body = await readJson(request);
         const did = clean(body.deviceId).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
         if (!did) return json({ error: '设备编号不对' }, 400, h);
         const label = clean(body.label).slice(0, 40) || '未命名设备';
-        const ua = clean(body.userAgent).slice(0, 200);
-        await env.DB.prepare('INSERT OR REPLACE INTO admin_devices (device_id, label, user_agent, added_at) VALUES (?, ?, ?, ?)')
-          .bind(did, label, ua, now).run();
+        await env.DB.prepare('INSERT OR REPLACE INTO allowed_devices (user_id, device_id, label, added_at) VALUES (?, ?, ?, ?)')
+          .bind(uid, did, label, now).run();
         return json({ ok: true }, 200, h);
       }
 
-      if (request.method === 'POST' && path === '/api/admin/devices/remove') {
+      let adrm = path.match(/^\/api\/admin\/user\/(\d+)\/devices\/remove$/);
+      if (request.method === 'POST' && adrm) {
+        const uid = parseInt(adrm[1], 10);
         const body = await readJson(request);
         const did = clean(body.deviceId).slice(0, 64);
-        const cur = getDevice(request, iph);
-        if (did === cur.id) return json({ error: '不能移除当前正在使用的设备' }, 400, h);
-        await env.DB.prepare('DELETE FROM admin_devices WHERE device_id = ?').bind(did).run();
+        await env.DB.prepare('DELETE FROM allowed_devices WHERE user_id = ? AND device_id = ?').bind(uid, did).run();
+        return json({ ok: true }, 200, h);
+      }
+
+      // ----- 投票（管理员发起）-----
+      if (request.method === 'POST' && path === '/api/admin/polls') {
+        const me = await getAuthUser(request, env);
+        if (!me) return json({ error: '请用管理员账号登录后再发起投票' }, 401, h);
+        const body = await readJson(request);
+        const title = clean(body.title).slice(0, 60);
+        const desc = clean(body.description).slice(0, 500);
+        if (title.length < 2) return json({ error: '投票标题至少 2 个字' }, 400, h);
+        const rawOpts = Array.isArray(body.options) ? body.options : [];
+        const opts = rawOpts.map(function (o) { return clean(o).slice(0, 40); }).filter(function (o) { return o.length > 0; });
+        if (opts.length < 2) return json({ error: '至少要有 2 个选项' }, 400, h);
+        if (opts.length > 10) return json({ error: '最多 10 个选项' }, 400, h);
+        const seenOpt = {};
+        for (let i = 0; i < opts.length; i++) { if (seenOpt[opts[i]]) return json({ error: '选项不能重复' }, 400, h); seenOpt[opts[i]] = 1; }
+        if (findBanned(title + '\n' + desc + '\n' + opts.join('\n'), env)) return json({ error: '内容包含不允许的词' }, 400, h);
+        let endsAt = null;
+        if (body.endsAt) {
+          const t = new Date(body.endsAt);
+          if (isNaN(t.getTime())) return json({ error: '截止时间格式不对' }, 400, h);
+          endsAt = t.toISOString();
+        }
+        const res = await env.DB.prepare(
+          "INSERT INTO threads (title, content, tag, nickname, ip_hash, status, created_at, user_id) VALUES (?, ?, '投票', ?, ?, 'visible', ?, ?)"
+        ).bind(title, desc || '点击选项投票，欢迎在评论区讨论～', me.username, iph, now, me.id).run();
+        const tid = res.meta.last_row_id;
+        const pres = await env.DB.prepare('INSERT INTO polls (thread_id, question, ends_at, created_at) VALUES (?, ?, ?, ?)').bind(tid, title, endsAt, now).run();
+        const pid = pres.meta.last_row_id;
+        for (let i = 0; i < opts.length; i++) {
+          await env.DB.prepare('INSERT INTO poll_options (poll_id, text, sort) VALUES (?, ?, ?)').bind(pid, opts[i], i).run();
+        }
+        return json({ ok: true, id: tid, pollId: pid }, 201, h);
+      }
+
+      if (request.method === 'GET' && path === '/api/admin/polls') {
+        const rows = await env.DB.prepare(
+          `SELECT p.id, p.thread_id, p.question, p.ends_at, p.created_at, t.status,
+                  (SELECT COUNT(*) FROM poll_votes v WHERE v.poll_id = p.id) AS votes
+           FROM polls p JOIN threads t ON t.id = p.thread_id ORDER BY p.id DESC LIMIT 50`
+        ).all();
+        return json({ list: rows.results || [] }, 200, h);
+      }
+
+      let pcl = path.match(/^\/api\/admin\/poll\/(\d+)\/close$/);
+      if (request.method === 'POST' && pcl) {
+        const pid = parseInt(pcl[1], 10);
+        await env.DB.prepare('UPDATE polls SET ends_at = ? WHERE id = ?').bind(now, pid).run();
         return json({ ok: true }, 200, h);
       }
 
@@ -842,12 +1019,12 @@ async function getAuthUser(request, env) {
   const th = await sha256Hex(token);
   const now = new Date().toISOString();
   const row = await env.DB.prepare(
-    'SELECT u.id, u.username, u.role, u.title, u.avatar, u.bio, u.created_at, s.device_id AS session_device FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?'
+    'SELECT u.id, u.username, u.role, u.title, u.avatar, u.bio, u.device_lock, u.created_at, s.device_id AS session_device FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?'
   ).bind(th, now).first();
   if (!row) return null;
-  // 管理员账号：只允许在指定设备上使用
-  if (row.role === 'admin') {
-    const allowed = await env.DB.prepare('SELECT device_id FROM admin_devices').all();
+  // 设备锁：每个账号单独控制（开启后只允许在已授权设备上使用）
+  if (row.device_lock) {
+    const allowed = await env.DB.prepare('SELECT device_id FROM allowed_devices WHERE user_id = ?').bind(row.id).all();
     const ids = (allowed.results || []).map(function (x) { return x.device_id; });
     if (ids.length > 0 && ids.indexOf(row.session_device || '') === -1) return null;
     const rawDev = (request.headers.get('X-Device-Id') || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>管理后台 · 晚风信箱</title>
+  <title>管理后台 · 晚风入五中</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -12,7 +12,7 @@
       <a class="brand" href="index.html">
         <div class="moon"></div>
         <div>
-          <h1 data-site-name>晚风信箱</h1>
+          <h1 data-site-name>晚风入五中</h1>
           <div class="sub" data-site-slogan>校园贴吧 · 匿名发帖 · 自由回复</div>
         </div>
       </a>
@@ -73,9 +73,21 @@
       </div>
 
       <div class="admin-box collapsed">
-        <h3>📱 管理员设备 <span class="snapshot" id="curDevice"></span></h3>
-        <div class="snapshot" style="margin-bottom:6px">管理员账号只能在「已授权设备」上登录；其他设备登录会被拒绝，可在下方列表里授权。</div>
-        <div id="adminDevices"><div class="loading" style="padding:14px 0">加载中…</div></div>
+        <h3>📊 发起投票</h3>
+        <div class="snapshot" style="margin-bottom:8px">只有管理员能发起。发布后会作为一条帖子出现在首页（分类：投票）。</div>
+        <label for="pollTitle">投票标题</label>
+        <input type="text" id="pollTitle" maxlength="60" placeholder="比如：元旦晚会你最想看什么节目？">
+        <label for="pollDesc">说明 <span class="opt">（选填）</span></label>
+        <input type="text" id="pollDesc" maxlength="200" placeholder="补充说明">
+        <label for="pollOptions">选项 <span class="opt">（每行一个，2～10 个）</span></label>
+        <textarea id="pollOptions" rows="4" placeholder="选项一&#10;选项二&#10;选项三"></textarea>
+        <label for="pollEnds">截止时间 <span class="opt">（选填，不填 = 管理员手动结束）</span></label>
+        <input type="datetime-local" id="pollEnds">
+        <div class="form-foot">
+          <span class="form-msg" id="pollMsg"></span>
+          <button class="btn primary" id="pollCreate">发布投票</button>
+        </div>
+        <div id="pollList" style="margin-top:12px"><div class="loading" style="padding:10px 0">加载中…</div></div>
       </div>
 
       <div class="admin-box">
@@ -117,7 +129,7 @@
       var reportsEl = document.getElementById('reports');
       var threadsEl = document.getElementById('threads');
       var bansEl = document.getElementById('bans');
-      var adminDevicesEl = document.getElementById('adminDevices');
+      var pollListEl = document.getElementById('pollList');
       var usersEl = document.getElementById('users');
       var userDetailEl = document.getElementById('userDetail');
       var replyBox = document.getElementById('replyBox');
@@ -258,35 +270,19 @@
         }
       }
 
-      async function loadAdminDevices() {
+      async function loadPolls() {
         try {
-          var d = await adminApi('/api/admin/devices');
-          document.getElementById('curDevice').textContent = '当前设备：' + (d.current.label || '') + '（编号 ' + (d.current.short || '') + '…）';
-          var allowed = d.allowed || [], seen = d.seen || [];
-          var allowedIds = {};
-          allowed.forEach(function (a) { allowedIds[a.device_id] = 1; });
-          var html = '<div class="snapshot" style="margin:6px 0 4px"><b>已授权设备（' + allowed.length + '）</b></div>';
-          if (!allowed.length) html += '<div class="empty" style="padding:8px 0">暂无</div>';
-          else html += allowed.map(function (a) {
-            var isCur = a.device_id === d.current.device_id;
-            return '<div class="admin-row"><div class="grow"><b>' + WF.esc(a.label || '未知设备') + '</b>' +
-              (isCur ? ' <span class="st visible">当前设备</span>' : '') +
-              '<div class="snapshot">编号 ' + WF.esc(String(a.device_id).slice(0, 8)) + '… · 授权于 ' + WF.esc(WF.fmtTime(a.added_at)) + '</div></div>' +
-              '<div class="ops">' + (isCur ? '' : '<button class="btn small danger" data-act="removeDevice" data-did="' + WF.esc(a.device_id) + '">移除授权</button>') + '</div></div>';
+          var data = await adminApi('/api/admin/polls');
+          var list = data.list || [];
+          if (!list.length) { pollListEl.innerHTML = ''; return; }
+          var now = new Date().toISOString();
+          pollListEl.innerHTML = '<div class="snapshot" style="margin-bottom:4px"><b>已发起的投票</b></div>' + list.map(function (p) {
+            var ended = p.ends_at && p.ends_at <= now;
+            return '<div class="admin-row"><div class="grow"><b>#' + p.thread_id + ' ' + WF.esc(p.question) + '</b> <span class="st ' + (p.status === 'visible' ? 'visible' : 'hidden') + '">' + (p.status === 'visible' ? '正常' : '已隐藏') + '</span>' +
+              '<div class="snapshot">' + (p.ends_at ? (ended ? '已截止 ' : '截止 ') + WF.esc(WF.fmtTime(p.ends_at)) : '未设截止时间') + ' · 共 ' + (p.votes || 0) + ' 票</div></div>' +
+              '<div class="ops"><a class="btn small" href="thread.html?id=' + p.thread_id + '" target="_blank">查看</a>' + (ended ? '' : '<button class="btn small danger" data-act="closePoll" data-id="' + p.id + '">提前结束</button>') + '</div></div>';
           }).join('');
-          var others = seen.filter(function (s) { return !allowedIds[s.device_id]; });
-          html += '<div class="snapshot" style="margin:14px 0 4px"><b>登录 / 尝试过管理员账号的设备</b></div>';
-          if (!others.length) html += '<div class="empty" style="padding:8px 0">没有其他设备</div>';
-          else html += others.map(function (s) {
-            return '<div class="admin-row"><div class="grow"><b>' + WF.esc(s.label || '未知设备') + '</b>' +
-              (s.all_ok ? '' : ' <span class="st deleted">曾尝试登录</span>') +
-              '<div class="snapshot">编号 ' + WF.esc(String(s.device_id).slice(0, 8)) + '… · 最近 ' + WF.esc(WF.fmtTime(s.last_at)) + ' · ' + (s.logins || 0) + ' 次</div></div>' +
-              '<div class="ops"><button class="btn small primary" data-act="allowDevice" data-did="' + WF.esc(s.device_id) + '" data-label="' + WF.esc(s.label || '') + '">授权此设备</button></div></div>';
-          }).join('');
-          adminDevicesEl.innerHTML = html;
-        } catch (e) {
-          adminDevicesEl.innerHTML = '<div class="empty" style="padding:14px 0">' + WF.esc(e.message) + '</div>';
-        }
+        } catch (e) { pollListEl.innerHTML = '<div class="snapshot">' + WF.esc(e.message) + '</div>'; }
       }
 
       async function loadUsers() {
@@ -303,6 +299,7 @@
               '<div class="grow"><b>#' + u.id + ' ' + WF.esc(u.username) + '</b>' +
                 (u.title ? '<span class="title-badge">' + WF.esc(u.title) + '</span>' : '') +
                 (isAdmin ? ' <span class="st visible">管理员</span>' : '') +
+                (u.device_lock ? ' <span class="st hidden">设备锁</span>' : '') +
                 (u.has_avatar ? ' <span class="st hidden">有头像</span>' : '') +
                 (u.bio ? '<div class="snapshot">简介：' + WF.esc(u.bio) + '</div>' : '') +
                 '<div class="snapshot">加入于 ' + WF.esc(WF.fmtTime(u.created_at)) + ' · 帖子 ' + (u.thread_count || 0) + ' · 回复 ' + (u.reply_count || 0) +
@@ -326,7 +323,9 @@
         userDetailEl.innerHTML = '<div class="loading" style="padding:10px 0">加载中…</div>';
         try {
           var d = await adminApi('/api/admin/user/' + id + '/detail');
-          var u = d.user, dvs = d.devices || [], logs = d.logs || [];
+          var u = d.user, dvs = d.devices || [], logs = d.logs || [], allowed = d.allowed || [], at = d.attempts || [];
+          var allowedIds = {};
+          allowed.forEach(function (a) { allowedIds[a.device_id] = 1; });
           var av = u.avatar
             ? '<div class="avatar has-img" style="width:52px;height:52px"><img src="' + u.avatar + '" alt="头像"></div>'
             : '<div class="avatar" style="width:52px;height:52px;font-size:20px">' + WF.esc((u.username || '?').slice(0, 1).toUpperCase()) + '</div>';
@@ -336,14 +335,36 @@
             '<div class="snapshot">加入于 ' + WF.esc(WF.fmtTime(u.created_at)) + ' · 简介：' + (u.bio ? WF.esc(u.bio) : '（空）') + '</div></div>' +
             '<button class="btn small" data-act="closeUserDetail">关闭</button></div>';
 
-          html += '<div class="snapshot" style="margin:10px 0 4px"><b>登录过的设备（' + dvs.length + '）</b></div>';
-          if (!dvs.length) html += '<div class="empty" style="padding:8px 0">还没有设备记录</div>';
-          else html += dvs.map(function (dv) {
-            return '<div class="admin-row"><div class="grow"><b>' + WF.esc(dv.label || '未知设备') + '</b><div class="snapshot">编号 ' + WF.esc(String(dv.device_id || '').slice(0, 8)) + '… · 首次 ' + WF.esc(WF.fmtTime(dv.first_seen)) + ' · 最近 ' + WF.esc(WF.fmtTime(dv.last_seen)) + ' · 共 ' + (dv.login_count || 0) + ' 次</div></div></div>';
+          html += '<div class="admin-row"><div class="grow"><b>设备锁</b> <span class="st ' + (u.device_lock ? 'visible' : 'hidden') + '">' + (u.device_lock ? '已开启' : '未开启') + '</span>' +
+            '<div class="snapshot">' + (u.device_lock ? '该账号只能在已授权设备上登录' : '开启后该账号只能在已授权设备上登录（会自动授权它最近登录的设备）') + '</div></div>' +
+            '<div class="ops"><button class="btn small ' + (u.device_lock ? '' : 'primary') + '" data-act="toggleDeviceLock" data-id="' + u.id + '" data-to="' + (u.device_lock ? 0 : 1) + '">' + (u.device_lock ? '关闭设备锁' : '开启设备锁') + '</button></div></div>';
+
+          html += '<div class="snapshot" style="margin:10px 0 4px"><b>已授权设备（' + allowed.length + '）</b></div>';
+          if (!allowed.length) html += '<div class="snapshot">暂无授权设备' + (u.device_lock ? '（该账号下次登录会自动绑定当前设备）' : '') + '</div>';
+          else html += allowed.map(function (a) {
+            return '<div class="admin-row"><div class="grow"><b>' + WF.esc(a.label || '未知设备') + '</b><div class="snapshot">编号 ' + WF.esc(String(a.device_id || '').slice(0, 8)) + '… · 授权于 ' + WF.esc(WF.fmtTime(a.added_at)) + '</div></div>' +
+              '<div class="ops"><button class="btn small danger" data-act="adminRemoveDevice" data-uid="' + u.id + '" data-did="' + WF.esc(a.device_id) + '">移除授权</button></div></div>';
           }).join('');
 
+          html += '<div class="snapshot" style="margin:10px 0 4px"><b>登录过的设备（' + dvs.length + '）</b></div>';
+          if (!dvs.length) html += '<div class="snapshot">还没有设备记录</div>';
+          else html += dvs.map(function (dv) {
+            return '<div class="admin-row"><div class="grow"><b>' + WF.esc(dv.label || '未知设备') + '</b>' + (dv.allowed ? ' <span class="st visible">已授权</span>' : '') +
+              '<div class="snapshot">编号 ' + WF.esc(String(dv.device_id || '').slice(0, 8)) + '… · 首次 ' + WF.esc(WF.fmtTime(dv.first_seen)) + ' · 最近 ' + WF.esc(WF.fmtTime(dv.last_seen)) + ' · 共 ' + (dv.login_count || 0) + ' 次</div></div>' +
+              '<div class="ops">' + (dv.allowed ? '' : '<button class="btn small primary" data-act="adminAllowDevice" data-uid="' + u.id + '" data-did="' + WF.esc(dv.device_id) + '" data-label="' + WF.esc(dv.label || '') + '">授权</button>') + '</div></div>';
+          }).join('');
+
+          var others = at.filter(function (x) { return !allowedIds[x.device_id]; });
+          if (others.length) {
+            html += '<div class="snapshot" style="margin:10px 0 4px"><b>尝试登录被拒的设备</b></div>';
+            html += others.map(function (x) {
+              return '<div class="admin-row"><div class="grow"><b>' + WF.esc(x.label || '未知设备') + '</b><div class="snapshot">编号 ' + WF.esc(String(x.device_id || '').slice(0, 8)) + '… · 最近 ' + WF.esc(WF.fmtTime(x.last_at)) + ' · ' + (x.logins || 0) + ' 次</div></div>' +
+                '<div class="ops"><button class="btn small primary" data-act="adminAllowDevice" data-uid="' + u.id + '" data-did="' + WF.esc(x.device_id) + '" data-label="' + WF.esc(x.label || '') + '">授权此设备</button></div></div>';
+            }).join('');
+          }
+
           html += '<div class="snapshot" style="margin:10px 0 4px"><b>最近登录记录（' + logs.length + '）</b></div>';
-          if (!logs.length) html += '<div class="empty" style="padding:8px 0">暂无登录记录</div>';
+          if (!logs.length) html += '<div class="snapshot">暂无登录记录</div>';
           else html += logs.map(function (lg) {
             return '<div class="admin-row"><div class="grow">' + WF.esc(lg.device_label || '未知设备') +
               ' <span class="st ' + (lg.success ? 'visible' : 'deleted') + '">' + (lg.success ? '登录成功' : '登录失败') + '</span>' +
@@ -351,14 +372,13 @@
           }).join('');
 
           userDetailEl.innerHTML = html;
-          userDetailEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         } catch (e) {
           userDetailEl.innerHTML = '<div class="empty" style="padding:10px 0">' + WF.esc(e.message) + '</div>';
         }
       }
 
       async function refreshAll() {
-        await Promise.all([loadSettings(), loadBans(), loadUsers(), loadAdminDevices(), loadReports(), loadThreads()]);
+        await Promise.all([loadSettings(), loadBans(), loadUsers(), loadPolls(), loadReports(), loadThreads()]);
         if (openThreadId) await loadReplies(openThreadId);
       }
 
@@ -422,19 +442,50 @@
             if (roleTo === 'user' && !confirm('确定取消这个账号的管理员身份吗？')) return;
             await adminApi('/api/admin/user/' + btn.getAttribute('data-id') + '/role', 'POST', { role: roleTo });
             await refreshAll();
-          } else if (act === 'allowDevice') {
-            await adminApi('/api/admin/devices/add', 'POST', { deviceId: btn.getAttribute('data-did'), label: btn.getAttribute('data-label') });
-            await loadAdminDevices();
-          } else if (act === 'removeDevice') {
-            if (!confirm('确定移除这台设备的授权吗？移除后它不能再登录管理员账号。')) return;
-            await adminApi('/api/admin/devices/remove', 'POST', { deviceId: btn.getAttribute('data-did') });
-            await loadAdminDevices();
+          } else if (act === 'toggleDeviceLock') {
+            var luid = btn.getAttribute('data-id');
+            var lto = btn.getAttribute('data-to') === '1';
+            if (lto && !confirm('开启设备锁后，这个账号只能在已授权设备上登录。确定开启吗？')) return;
+            await adminApi('/api/admin/user/' + luid + '/device-lock', 'POST', { enabled: lto ? 1 : 0 });
+            await refreshAll();
+            await loadUserDetail(luid);
+          } else if (act === 'adminAllowDevice') {
+            var auid = btn.getAttribute('data-uid');
+            await adminApi('/api/admin/user/' + auid + '/devices/add', 'POST', { deviceId: btn.getAttribute('data-did'), label: btn.getAttribute('data-label') });
+            await loadUserDetail(auid);
+          } else if (act === 'adminRemoveDevice') {
+            var ruid = btn.getAttribute('data-uid');
+            if (!confirm('确定移除这台设备的授权吗？')) return;
+            await adminApi('/api/admin/user/' + ruid + '/devices/remove', 'POST', { deviceId: btn.getAttribute('data-did') });
+            await loadUserDetail(ruid);
+          } else if (act === 'closePoll') {
+            if (!confirm('确定提前结束这个投票吗？结束后不能再投票。')) return;
+            await adminApi('/api/admin/poll/' + btn.getAttribute('data-id') + '/close', 'POST');
+            await loadPolls();
           } else if (act === 'ban') {
             await askBan(btn.getAttribute('data-type'), btn.getAttribute('data-id'));
           }
         } catch (err) {
           alert(err.message);
         }
+      });
+
+      document.getElementById('pollCreate').addEventListener('click', async function () {
+        var msg = document.getElementById('pollMsg');
+        msg.textContent = ''; msg.className = 'form-msg';
+        var title = document.getElementById('pollTitle').value.trim();
+        var desc = document.getElementById('pollDesc').value.trim();
+        var opts = document.getElementById('pollOptions').value.split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean);
+        var endsVal = document.getElementById('pollEnds').value;
+        if (title.length < 2) { msg.textContent = '标题至少 2 个字'; msg.className = 'form-msg err'; return; }
+        if (opts.length < 2) { msg.textContent = '至少要有 2 个选项（每行一个）'; msg.className = 'form-msg err'; return; }
+        if (opts.length > 10) { msg.textContent = '最多 10 个选项'; msg.className = 'form-msg err'; return; }
+        var endsAt = endsVal ? new Date(endsVal).toISOString() : '';
+        try {
+          var res = await adminApi('/api/admin/polls', 'POST', { title: title, description: desc, options: opts, endsAt: endsAt });
+          alert('投票已发布！');
+          location.href = 'thread.html?id=' + res.id;
+        } catch (e) { msg.textContent = e.message; msg.className = 'form-msg err'; }
       });
 
       reviewBtn.addEventListener('click', async function () {

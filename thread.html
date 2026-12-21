@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>帖子 · 晚风信箱</title>
+  <title>帖子 · 晚风入五中</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -12,7 +12,7 @@
       <a class="brand" href="index.html">
         <div class="moon"></div>
         <div>
-          <h1 data-site-name>晚风信箱</h1>
+          <h1 data-site-name>晚风入五中</h1>
           <div class="sub" data-site-slogan>校园贴吧 · 匿名发帖 · 自由回复</div>
         </div>
       </a>
@@ -40,8 +40,43 @@
       if (WF.isDemo()) document.getElementById('demoBanner').hidden = false;
 
       var currentUser = null;
+      var replyImages = [];
       var loginUrl = 'login.html?next=' + encodeURIComponent('thread.html?id=' + WF.param('id'));
       var id = WF.param('id');
+
+      function compressImage(file) {
+        return new Promise(function (resolve, reject) {
+          var url = URL.createObjectURL(file);
+          var img = new Image();
+          img.onload = function () {
+            try {
+              var maxSide = 1280;
+              var w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+              var scale = Math.min(1, maxSide / Math.max(w, h));
+              var cw = Math.max(1, Math.round(w * scale)), ch = Math.max(1, Math.round(h * scale));
+              var canvas = document.createElement('canvas');
+              canvas.width = cw; canvas.height = ch;
+              var ctx = canvas.getContext('2d');
+              ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cw, ch);
+              ctx.drawImage(img, 0, 0, cw, ch);
+              var q = 0.82, data = canvas.toDataURL('image/jpeg', q);
+              while (data.length > 680000 && q > 0.45) { q -= 0.12; data = canvas.toDataURL('image/jpeg', q); }
+              if (data.length > 680000) {
+                canvas.width = Math.max(1, Math.round(cw * 0.72));
+                canvas.height = Math.max(1, Math.round(ch * 0.72));
+                ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                data = canvas.toDataURL('image/jpeg', 0.7);
+              }
+              URL.revokeObjectURL(url);
+              if (data.length > 720000) reject(new Error('图片太大，压缩后仍超过限制（约 500KB）'));
+              else resolve(data);
+            } catch (e) { URL.revokeObjectURL(url); reject(e); }
+          };
+          img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('图片读取失败')); };
+          img.src = url;
+        });
+      }
       var contentEl = document.getElementById('content');
       var replyTo = null;
       var quoteInfo = '';
@@ -63,7 +98,7 @@
       function render(data) {
         var t = data.thread;
         var replies = data.replies || [];
-        document.title = t.title + ' · ' + (window.CONFIG.siteName || '晚风信箱');
+        document.title = t.title + ' · ' + (window.CONFIG.siteName || '晚风入五中');
 
         var badges = '';
         if (t.pinned) badges += '<span class="badge-pin">置顶</span>';
@@ -79,6 +114,7 @@
             '<h2>' + badges + WF.esc(t.title) + '</h2>' +
             '<div class="body">' + WF.esc(t.content) + '</div>' +
             '<div class="post-images" id="postImages"></div>' +
+            '<div id="pollBox" class="poll-box" hidden></div>' +
             '<div class="actions">' +
               '<button class="btn small like-btn' + (t.liked ? ' liked' : '') + '" id="likeBtn">' + (t.liked ? '❤️ 已赞 ' : '👍 赞 ') + '<span id="likeCount">' + (t.like_count || 0) + '</span></button>' +
               '<button class="link-btn" id="reportThread">举报</button>' +
@@ -94,6 +130,8 @@
             '<div class="who-line" id="rWho">' + (currentUser ? '👤 以 <b>' + WF.esc(currentUser.username) + '</b> 的身份回复' : '<a class="blue-link" href="' + loginUrl + '">登录后回复</a>') + '</div>' +
             '<label for="rContent">回复内容</label>' +
             '<textarea id="rContent" rows="3" maxlength="500" placeholder="友善一点，楼下的同学也在看～"></textarea>' +
+            '<div class="img-picker" style="margin-top:10px"><label class="img-add-btn" for="rImages">＋ 添加图片</label><input type="file" id="rImages" accept="image/*" multiple hidden><span class="counter" id="rImgCount">0 / 9</span></div>' +
+            '<div class="img-preview" id="rImgPreview"></div>' +
             '<div class="form-foot">' +
               '<span class="counter" id="rCounter">0 / 500</span>' +
               '<button class="btn primary" id="rSubmit">发表回复</button>' +
@@ -124,6 +162,45 @@
           imgWrap.remove();
         }
 
+        // 投票
+        var poll = data.poll;
+        var pollBox = document.getElementById('pollBox');
+        if (poll && pollBox) {
+          pollBox.hidden = false;
+          var ended = poll.ended;
+          var shown = ended || poll.votedOptionId;
+          var total = poll.total || 0;
+          var phtml = '<div class="poll-head">📊 ' + WF.esc(poll.question) + '</div><div class="poll-opts">';
+          poll.options.forEach(function (o) {
+            if (!shown) {
+              phtml += '<button type="button" class="poll-opt-btn" data-opt="' + o.id + '">' + WF.esc(o.text) + '</button>';
+            } else {
+              var pct = total ? Math.round(o.count * 100 / total) : 0;
+              var mine = poll.votedOptionId === o.id;
+              phtml += '<div class="poll-res' + (mine ? ' mine' : '') + '"><div class="poll-bar" style="width:' + pct + '%"></div><div class="poll-res-text"><span>' + WF.esc(o.text) + (mine ? ' ✓' : '') + '</span><span class="poll-num">' + o.count + ' 票 · ' + pct + '%</span></div></div>';
+            }
+          });
+          phtml += '</div><div class="poll-foot">';
+          if (ended) phtml += '已结束 · 共 ' + total + ' 票';
+          else if (poll.votedOptionId) phtml += '共 ' + total + ' 票 · 已投票，不可修改' + (poll.ends_at ? ' · 截止 ' + WF.esc(WF.fmtTime(poll.ends_at)) : '');
+          else phtml += '共 ' + total + ' 票' + (poll.ends_at ? ' · 截止 ' + WF.esc(WF.fmtTime(poll.ends_at)) : '') + (currentUser ? ' · 选一个选项投票' : ' · 登录后可投票');
+          phtml += '</div>';
+          pollBox.innerHTML = phtml;
+          pollBox.querySelectorAll('[data-opt]').forEach(function (b) {
+            b.addEventListener('click', async function () {
+              if (!currentUser) { location.href = loginUrl; return; }
+              var oid = parseInt(b.getAttribute('data-opt'), 10);
+              if (!confirm('确定投给这个选项吗？投出后不能修改。')) return;
+              try {
+                await WF.api('/api/posts/' + id + '/vote', { method: 'POST', body: { optionId: oid } });
+                await load();
+              } catch (e) { alert(e.message); }
+            });
+          });
+        } else if (pollBox) {
+          pollBox.remove();
+        }
+
         // 楼层索引：id → {floor, nickname}
         var map = {};
         replies.forEach(function (r, idx) { map[r.id] = { floor: idx + 1, nickname: r.nickname }; });
@@ -150,6 +227,7 @@
               '</div>' +
               quote +
               '<div class="r-text">' + WF.esc(r.content) + '</div>' +
+              (r.images && r.images.length ? '<div class="post-images reply-images">' + r.images.map(function (im) { return '<a class="post-img" target="_blank" rel="noopener" href="' + WF.esc(im.url) + '"><img loading="lazy" src="' + WF.esc(im.url) + '" alt="回复图片"></a>'; }).join('') + '</div>' : '') +
               '<div class="r-actions">' +
                 '<button class="link-btn" data-quote="' + r.id + '">回复</button>' +
                 '<button class="link-btn danger" data-report="' + r.id + '">举报</button>' +
@@ -213,20 +291,54 @@
           rCounter.textContent = rContent.value.length + ' / 500';
         });
 
+        // 回复图片（最多 9 张，自动压缩）
+        var rImages = document.getElementById('rImages');
+        var rImgPreview = document.getElementById('rImgPreview');
+        var rImgCount = document.getElementById('rImgCount');
+        function renderReplyImgs() {
+          rImgCount.textContent = replyImages.length + ' / 9';
+          rImgPreview.innerHTML = '';
+          replyImages.forEach(function (src, idx) {
+            var d = document.createElement('div');
+            d.className = 'img-thumb';
+            d.innerHTML = '<img src="' + src + '" alt=""><button type="button" class="img-del" data-idx="' + idx + '">×</button>';
+            rImgPreview.appendChild(d);
+          });
+          rImgPreview.querySelectorAll('.img-del').forEach(function (b) {
+            b.addEventListener('click', function () { replyImages.splice(parseInt(b.getAttribute('data-idx'), 10), 1); renderReplyImgs(); });
+          });
+        }
+        rImages.addEventListener('change', async function () {
+          var files = Array.prototype.slice.call(rImages.files || []);
+          rImages.value = '';
+          for (var i = 0; i < files.length; i++) {
+            if (replyImages.length >= 9) { rMsg.textContent = '一个回复最多只能加 9 张图片'; rMsg.className = 'form-msg err'; break; }
+            try {
+              rMsg.textContent = '正在压缩图片…'; rMsg.className = 'form-msg';
+              var data2 = await compressImage(files[i]);
+              replyImages.push(data2);
+              renderReplyImgs();
+            } catch (err) { rMsg.textContent = err.message; rMsg.className = 'form-msg err'; }
+          }
+          if (replyImages.length) { rMsg.textContent = ''; rMsg.className = 'form-msg'; }
+        });
+        renderReplyImgs();
+
         rSubmit.addEventListener('click', async function () {
           rMsg.textContent = '';
           rMsg.className = 'form-msg';
           if (!currentUser) { location.href = loginUrl; return; }
           var txt = rContent.value.trim();
-          if (!txt) { rMsg.textContent = '回复不能为空'; rMsg.className = 'form-msg err'; return; }
+          if (!txt && !replyImages.length) { rMsg.textContent = '回复内容不能为空'; rMsg.className = 'form-msg err'; return; }
           rSubmit.disabled = true;
           rSubmit.textContent = '发送中…';
           try {
             var res = await WF.api('/api/posts/' + id + '/replies', {
               method: 'POST',
-              body: { content: txt, replyTo: replyTo }
+              body: { content: txt, replyTo: replyTo, images: replyImages }
             });
             if (res.pending) pendingMsg = '回复已提交，站长审核通过后才会显示。';
+            replyImages = [];
             resetQuote();
             await load();
           } catch (e) {

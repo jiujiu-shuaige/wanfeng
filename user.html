@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>个人主页 · 晚风信箱</title>
+  <title>个人主页 · 晚风入五中</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -12,7 +12,7 @@
       <a class="brand" href="index.html">
         <div class="moon"></div>
         <div>
-          <h1 data-site-name>晚风信箱</h1>
+          <h1 data-site-name>晚风入五中</h1>
           <div class="sub" data-site-slogan>校园贴吧 · 匿名发帖 · 自由回复</div>
         </div>
       </a>
@@ -30,7 +30,7 @@
     <div id="content"><div class="loading">加载中…</div></div>
 
     <footer>
-      <div>© <span id="year"></span> <span data-site-name>晚风信箱</span></div>
+      <div>© <span id="year"></span> <span data-site-name>晚风入五中</span></div>
     </footer>
   </div>
 
@@ -54,11 +54,12 @@
           return;
         }
         try {
-          var d = await WF.api('/api/users/' + uid);
+          var both = await Promise.all([WF.api('/api/users/' + uid), WF.getMe()]);
+          var d = both[0];
+          var meData = both[1];
           var u = d.user;
-          document.title = u.username + ' 的个人主页 · ' + (window.CONFIG.siteName || '晚风信箱');
+          document.title = u.username + ' 的个人主页 · ' + (window.CONFIG.siteName || '晚风入五中');
 
-          var meData = await WF.getMe();
           var isMe = !!(meData && meData.user && meData.user.id === u.id);
 
           var html = '' +

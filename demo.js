@@ -38,9 +38,13 @@
       sessions: {},
       devices: [],
       adminDevices: [],
+      allowedDevices: [],
+      polls: [],
+      pollOptions: [],
+      pollVotes: [],
       captchas: {},
       settings: { review_mode: 'off' },
-      seq: { thread: 4, reply: 6, report: 1, ban: 1, user: 1 }
+      seq: { thread: 4, reply: 6, report: 1, ban: 1, user: 1, poll: 1, pollOpt: 1 }
     };
   }
 
@@ -169,7 +173,7 @@
     var m;
 
     // ---------- 公开 ----------
-    if (method === 'GET' && p === '/api/health') return { ok: true, name: '晚风信箱 API（演示模式）', version: 2 };
+    if (method === 'GET' && p === '/api/health') return { ok: true, name: '晚风入五中 API（演示模式）', version: 2 };
 
     // ---------- 公开个人主页 ----------
     var upm = p.match(/^\/api\/users\/(\d+)$/);
@@ -223,7 +227,7 @@
       if (!/^[A-Za-z0-9_\u4e00-\u9fa5]{2,16}$/.test(rname)) fail('用户名要 2～16 位，只能用中文、字母、数字、下划线', 400);
       if (rpwd.length < 6 || rpwd.length > 64) fail('密码要 6～64 位', 400);
       if ((db.users || []).some(function (u) { return u.username === rname; })) fail('这个用户名已经有人用了，换一个', 409);
-      var nu = { id: db.seq.user++, username: rname, password: rpwd, role: rname === 'admin' ? 'admin' : 'user', title: rname === 'admin' ? '站长' : '', avatar: '', bio: '', created_at: nowIso() };
+      var nu = { id: db.seq.user++, username: rname, password: rpwd, role: rname === 'admin' ? 'admin' : 'user', title: rname === 'admin' ? '站长' : '', avatar: '', bio: '', device_lock: 0, created_at: nowIso() };
       db.users.push(nu);
       var ntoken = 'demo_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
       db.sessions[ntoken] = nu.id;
@@ -248,14 +252,15 @@
       db.ulock = { fails: 0, until: null };
       var ldid = (opt && opt.deviceId) || 'demo-device';
       var llabel = (opt && opt.deviceLabel) || '演示设备';
-      if (lu.role === 'admin') {
-        if (!db.adminDevices) db.adminDevices = [];
-        if (!db.adminDevices.length) {
-          db.adminDevices.push({ device_id: ldid, label: llabel, user_agent: '', added_at: nowIso() });
-        } else if (!db.adminDevices.some(function (x) { return x.device_id === ldid; })) {
+      if (lu.device_lock) {
+        if (!db.allowedDevices) db.allowedDevices = [];
+        var myAllow = db.allowedDevices.filter(function (x) { return x.user_id === lu.id; });
+        if (!myAllow.length) {
+          db.allowedDevices.push({ user_id: lu.id, device_id: ldid, label: llabel, added_at: nowIso() });
+        } else if (!myAllow.some(function (x) { return x.device_id === ldid; })) {
           recordDemoDevice(db, opt, lu.id, false);
           save(db);
-          fail('该管理员账号只能在指定设备登录，当前设备未授权。请在已授权的设备上登录后台，到「管理员设备」里授权这台设备。', 403);
+          fail('该账号已开启设备锁，当前设备未授权。请在已授权的设备上登录，到「个人中心 → 登录设备」或联系管理员授权这台设备。', 403);
         }
       }
       var ltoken = 'demo_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
@@ -276,7 +281,7 @@
       if (!mu) fail('未登录', 401);
       var myThreads = (db.threads || []).filter(function (t) { return t.user_id === mu.id; }).length;
       var myReplies = (db.replies || []).filter(function (r) { return r.user_id === mu.id && r.status === 'visible'; }).length;
-      return { user: { id: mu.id, username: mu.username, role: mu.role || 'user', title: mu.title || '', avatar: mu.avatar || '', bio: mu.bio || '', created_at: mu.created_at }, threadCount: myThreads, replyCount: myReplies };
+      return { user: { id: mu.id, username: mu.username, role: mu.role || 'user', title: mu.title || '', avatar: mu.avatar || '', bio: mu.bio || '', device_lock: mu.device_lock ? 1 : 0, created_at: mu.created_at }, threadCount: myThreads, replyCount: myReplies };
     }
 
     if (method === 'GET' && p === '/api/me/threads') {
@@ -334,9 +339,22 @@
       thread.liked = db.likes.some(function (l) { return l.thread_id === id && l.ip_hash === IPH; });
       var reps = db.replies.filter(function (r) { return r.thread_id === id && r.status === 'visible'; }).map(function (r) {
         var rau = titleOf(db, r.user_id);
-        return { id: r.id, thread_id: r.thread_id, content: r.content, nickname: r.nickname, author_id: r.user_id || null, author_title: rau.title, author_role: rau.role, reply_to: r.reply_to || null, created_at: r.created_at };
+        return { id: r.id, thread_id: r.thread_id, content: r.content, nickname: r.nickname, author_id: r.user_id || null, author_title: rau.title, author_role: rau.role, reply_to: r.reply_to || null, created_at: r.created_at, images: (r.images || []).map(function (src, i) { return { id: i + 1, url: src }; }) };
       });
-      return { thread: thread, replies: reps };
+      var poll = null;
+      var prow = (db.polls || []).find(function (p) { return p.thread_id === id; });
+      if (prow) {
+        var popts = (db.pollOptions || []).filter(function (o) { return o.poll_id === prow.id; }).sort(function (a, b) { return (a.sort || 0) - (b.sort || 0) || a.id - b.id; });
+        var votes = (db.pollVotes || []).filter(function (v) { return v.poll_id === prow.id; });
+        var pme = currentUser(db, opt);
+        var mvote = pme ? votes.find(function (v) { return v.user_id === pme.id; }) : null;
+        poll = {
+          id: prow.id, question: prow.question, ends_at: prow.ends_at, created_at: prow.created_at,
+          ended: !!(prow.ends_at && prow.ends_at <= nowIso()), total: votes.length, votedOptionId: mvote ? mvote.option_id : null,
+          options: popts.map(function (o) { return { id: o.id, text: o.text, count: votes.filter(function (v) { return v.option_id === o.id; }).length }; })
+        };
+      }
+      return { thread: thread, replies: reps, poll: poll };
     }
 
     if (method === 'POST' && p === '/api/posts') {
@@ -378,7 +396,15 @@
       var tt = db.threads.find(function (x) { return x.id === tid && x.status === 'visible'; });
       if (!tt) fail('帖子不存在或已被删除', 404);
       var rc = clean(body.content);
-      if (!rc) fail('回复不能为空');
+      var rImgs = (body.images == null) ? [] : body.images;
+      if (!Array.isArray(rImgs)) fail('图片格式不对');
+      if (rImgs.length > 9) fail('一个回复最多只能加 9 张图片');
+      for (var ri = 0; ri < rImgs.length; ri++) {
+        var sRimg = String(rImgs[ri] || '');
+        if (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(sRimg)) fail('有图片格式不支持（只支持 jpg / png / webp）');
+        if (sRimg.length > 720000) fail('有图片太大了（单张处理后不能超过约 500KB）');
+      }
+      if (!rc && !rImgs.length) fail('回复不能为空');
       if (rc.length > 500) fail('回复最多 500 字');
       if (containsLink(rc)) fail('回复里不能带网址链接');
       if (BANNED.some(function (w) { return rc.indexOf(w) !== -1; })) fail('内容包含不允许的词，请修改后再发');
@@ -393,7 +419,7 @@
       var nr = {
         id: db.seq.reply++, thread_id: tid, content: rc,
         nickname: ruser.username, user_id: ruser.id, ip_hash: IPH, reply_to: replyTo,
-        status: pending2 ? 'pending' : 'visible', created_at: nowIso()
+        status: pending2 ? 'pending' : 'visible', created_at: nowIso(), images: rImgs.slice()
       };
       db.replies.push(nr);
       save(db);
@@ -411,6 +437,25 @@
       else { db.likes.push({ thread_id: lid, ip_hash: IPH, created_at: nowIso() }); liked = true; }
       save(db);
       return { ok: true, liked: liked, like_count: likeCount(db, lid) };
+    }
+
+    var vtm = p.match(/^\/api\/posts\/(\d+)\/vote$/);
+    if (method === 'POST' && vtm) {
+      var vtid = parseInt(vtm[1], 10);
+      var vuser = currentUser(db, opt);
+      if (!vuser) fail('请先登录再投票', 401);
+      var vthread = (db.threads || []).find(function (x) { return x.id === vtid && x.status === 'visible'; });
+      if (!vthread) fail('帖子不存在或已被删除', 404);
+      var vpoll = (db.polls || []).find(function (p) { return p.thread_id === vtid; });
+      if (!vpoll) fail('投票不存在', 404);
+      if (vpoll.ends_at && vpoll.ends_at <= nowIso()) fail('投票已截止', 400);
+      var voptId = parseInt(body.optionId, 10);
+      var vopt = (db.pollOptions || []).find(function (o) { return o.id === voptId && o.poll_id === vpoll.id; });
+      if (!vopt) fail('选项不对', 400);
+      if ((db.pollVotes || []).some(function (v) { return v.poll_id === vpoll.id && v.user_id === vuser.id; })) fail('你已经投过票了', 400);
+      db.pollVotes.push({ poll_id: vpoll.id, option_id: voptId, user_id: vuser.id, created_at: nowIso() });
+      save(db);
+      return { ok: true };
     }
 
     if (method === 'POST' && p === '/api/reports') {
@@ -462,10 +507,51 @@
       var du0 = currentUser(db, opt);
       if (!du0) fail('未登录', 401);
       var cdid = (opt && opt.deviceId) || 'demo-device';
+      var al0 = (db.allowedDevices || []).filter(function (a) { return a.user_id === du0.id; });
+      var allowIds = {};
+      al0.forEach(function (a) { allowIds[a.device_id] = 1; });
       var dlist = (db.devices || []).filter(function (d) { return d.user_id === du0.id; }).sort(function (a, b) { return String(b.last_seen).localeCompare(String(a.last_seen)); }).map(function (d) {
-        return { short: d.device_id.slice(0, 8), label: d.label, user_agent: d.user_agent || '', first_seen: d.first_seen, last_seen: d.last_seen, login_count: d.login_count || 0, current: d.device_id === cdid };
+        return { device_id: d.device_id, short: d.device_id.slice(0, 8), label: d.label, user_agent: d.user_agent || '', first_seen: d.first_seen, last_seen: d.last_seen, login_count: d.login_count || 0, current: d.device_id === cdid, allowed: !!allowIds[d.device_id] };
       });
-      return { current: { short: cdid.slice(0, 8), label: (opt && opt.deviceLabel) || '演示设备' }, list: dlist };
+      return { current: { device_id: cdid, short: cdid.slice(0, 8), label: (opt && opt.deviceLabel) || '演示设备' }, device_lock: du0.device_lock ? 1 : 0, allowed: al0, list: dlist, attempts: [] };
+    }
+
+    if (method === 'POST' && p === '/api/me/device-lock') {
+      var dlu = currentUser(db, opt);
+      if (!dlu) fail('请先登录', 401);
+      var dlen = Number(body.enabled) ? 1 : 0;
+      dlu.device_lock = dlen;
+      if (dlen) {
+        if (!db.allowedDevices) db.allowedDevices = [];
+        if (!db.allowedDevices.some(function (a) { return a.user_id === dlu.id; })) {
+          var dldid = (opt && opt.deviceId) || 'demo-device';
+          db.allowedDevices.push({ user_id: dlu.id, device_id: dldid, label: (opt && opt.deviceLabel) || '演示设备', added_at: nowIso() });
+        }
+      }
+      save(db);
+      return { ok: true, device_lock: dlen };
+    }
+
+    if (method === 'POST' && p === '/api/me/devices/add') {
+      var aau = currentUser(db, opt);
+      if (!aau) fail('请先登录', 401);
+      var aaId = clean(body.deviceId).slice(0, 64);
+      if (!aaId) fail('设备编号不对', 400);
+      if (!db.allowedDevices) db.allowedDevices = [];
+      if (!db.allowedDevices.some(function (a) { return a.user_id === aau.id && a.device_id === aaId; })) {
+        db.allowedDevices.push({ user_id: aau.id, device_id: aaId, label: clean(body.label).slice(0, 40) || '未命名设备', added_at: nowIso() });
+      }
+      save(db);
+      return { ok: true };
+    }
+
+    if (method === 'POST' && p === '/api/me/devices/remove') {
+      var aru = currentUser(db, opt);
+      if (!aru) fail('请先登录', 401);
+      var arId = clean(body.deviceId).slice(0, 64);
+      db.allowedDevices = (db.allowedDevices || []).filter(function (a) { return !(a.user_id === aru.id && a.device_id === arId); });
+      save(db);
+      return { ok: true };
     }
 
     // ---------- 管理 ----------
@@ -475,7 +561,7 @@
       var ulist = (db.users || []).map(function (u) {
         var dvs = (db.devices || []).filter(function (d) { return d.user_id === u.id; }).sort(function (a, b) { return String(b.last_seen).localeCompare(String(a.last_seen)); });
         return {
-          id: u.id, username: u.username, role: u.role || 'user', title: u.title || '', bio: u.bio || '',
+          id: u.id, username: u.username, role: u.role || 'user', title: u.title || '', bio: u.bio || '', device_lock: u.device_lock ? 1 : 0,
           has_avatar: u.avatar ? 1 : 0, avatar_size: u.avatar ? u.avatar.length : 0, created_at: u.created_at,
           thread_count: (db.threads || []).filter(function (t) { return t.user_id === u.id; }).length,
           reply_count: (db.replies || []).filter(function (r) { return r.user_id === u.id && r.status === 'visible'; }).length,
@@ -515,35 +601,94 @@
       var duid = parseInt(udm[1], 10);
       var duu = (db.users || []).find(function (x) { return x.id === duid; });
       if (!duu) fail('账号不存在', 404);
+      var alD = (db.allowedDevices || []).filter(function (a) { return a.user_id === duid; });
+      var allowD = {};
+      alD.forEach(function (a) { allowD[a.device_id] = 1; });
       var ddev = (db.devices || []).filter(function (d) { return d.user_id === duid; }).sort(function (a, b) { return String(b.last_seen).localeCompare(String(a.last_seen)); }).map(function (d) {
-        return { device_id: d.device_id, label: d.label, user_agent: d.user_agent || '', first_seen: d.first_seen, last_seen: d.last_seen, login_count: d.login_count || 0 };
+        return { device_id: d.device_id, label: d.label, user_agent: d.user_agent || '', first_seen: d.first_seen, last_seen: d.last_seen, login_count: d.login_count || 0, allowed: !!allowD[d.device_id] };
       });
       return {
-        user: { id: duu.id, username: duu.username, role: duu.role || 'user', title: duu.title || '', avatar: duu.avatar || '', bio: duu.bio || '', created_at: duu.created_at },
-        devices: ddev, logs: []
+        user: { id: duu.id, username: duu.username, role: duu.role || 'user', title: duu.title || '', avatar: duu.avatar || '', bio: duu.bio || '', device_lock: duu.device_lock ? 1 : 0, created_at: duu.created_at },
+        allowed: alD, devices: ddev, attempts: [], logs: []
       };
     }
 
-    if (method === 'GET' && p === '/api/admin/devices') {
-      var cd = (opt && opt.deviceId) || 'demo-device';
-      var ad = (db.adminDevices || []).slice();
-      var seenList = ad.map(function (x) { return { device_id: x.device_id, label: x.label, user_agent: x.user_agent || '', last_at: x.added_at, logins: 1, all_ok: 1 }; });
-      return { current: { device_id: cd, short: cd.slice(0, 8), label: (opt && opt.deviceLabel) || '演示设备' }, allowed: ad, seen: seenList };
+    // ----- 按账号控制设备锁（演示）-----
+    var dlkm = p.match(/^\/api\/admin\/user\/(\d+)\/device-lock$/);
+    if (method === 'POST' && dlkm) {
+      var dlUid = parseInt(dlkm[1], 10);
+      var dlT = (db.users || []).find(function (x) { return x.id === dlUid; });
+      if (!dlT) fail('账号不存在', 404);
+      var dlEn = Number(body.enabled) ? 1 : 0;
+      dlT.device_lock = dlEn;
+      if (dlEn) {
+        if (!db.allowedDevices) db.allowedDevices = [];
+        if (!db.allowedDevices.some(function (a) { return a.user_id === dlUid; })) {
+          var lastD = (db.devices || []).filter(function (d) { return d.user_id === dlUid; }).sort(function (a, b) { return String(b.last_seen).localeCompare(String(a.last_seen)); })[0];
+          if (lastD) db.allowedDevices.push({ user_id: dlUid, device_id: lastD.device_id, label: lastD.label || '未知设备', added_at: nowIso() });
+        }
+      }
+      save(db);
+      return { ok: true, device_lock: dlEn };
     }
-    if (method === 'POST' && p === '/api/admin/devices/add') {
-      var addId = clean(body.deviceId).slice(0, 64);
-      if (!addId) fail('设备编号不对', 400);
-      if (!db.adminDevices) db.adminDevices = [];
-      if (!db.adminDevices.some(function (x) { return x.device_id === addId; })) {
-        db.adminDevices.push({ device_id: addId, label: clean(body.label).slice(0, 40) || '未命名设备', user_agent: '', added_at: nowIso() });
+    var adAddM = p.match(/^\/api\/admin\/user\/(\d+)\/devices\/add$/);
+    if (method === 'POST' && adAddM) {
+      var adUid = parseInt(adAddM[1], 10);
+      var adId = clean(body.deviceId).slice(0, 64);
+      if (!adId) fail('设备编号不对', 400);
+      if (!db.allowedDevices) db.allowedDevices = [];
+      if (!db.allowedDevices.some(function (a) { return a.user_id === adUid && a.device_id === adId; })) {
+        db.allowedDevices.push({ user_id: adUid, device_id: adId, label: clean(body.label).slice(0, 40) || '未命名设备', added_at: nowIso() });
       }
       save(db);
       return { ok: true };
     }
-    if (method === 'POST' && p === '/api/admin/devices/remove') {
-      var rmId = clean(body.deviceId).slice(0, 64);
-      if (rmId === ((opt && opt.deviceId) || 'demo-device')) fail('不能移除当前正在使用的设备', 400);
-      db.adminDevices = (db.adminDevices || []).filter(function (x) { return x.device_id !== rmId; });
+    var adRmM = p.match(/^\/api\/admin\/user\/(\d+)\/devices\/remove$/);
+    if (method === 'POST' && adRmM) {
+      var adRUid = parseInt(adRmM[1], 10);
+      var adRId = clean(body.deviceId).slice(0, 64);
+      db.allowedDevices = (db.allowedDevices || []).filter(function (a) { return !(a.user_id === adRUid && a.device_id === adRId); });
+      save(db);
+      return { ok: true };
+    }
+
+    // ----- 投票（演示）-----
+    if (method === 'POST' && p === '/api/admin/polls') {
+      var pme0 = currentUser(db, opt);
+      if (!pme0) fail('请用管理员账号登录后再发起投票', 401);
+      var pTitle = clean(body.title).slice(0, 60);
+      var pDesc = clean(body.description).slice(0, 500);
+      if (pTitle.length < 2) fail('投票标题至少 2 个字', 400);
+      var pOpts = (Array.isArray(body.options) ? body.options : []).map(function (o) { return clean(o).slice(0, 40); }).filter(function (o) { return o.length > 0; });
+      if (pOpts.length < 2) fail('至少要有 2 个选项', 400);
+      if (pOpts.length > 10) fail('最多 10 个选项', 400);
+      var pEnds = null;
+      if (body.endsAt) { var pd = new Date(body.endsAt); if (isNaN(pd.getTime())) fail('截止时间格式不对', 400); pEnds = pd.toISOString(); }
+      if (!db.polls) db.polls = [];
+      if (!db.pollOptions) db.pollOptions = [];
+      if (!db.pollVotes) db.pollVotes = [];
+      if (!db.seq.poll) db.seq.poll = 1;
+      if (!db.seq.pollOpt) db.seq.pollOpt = 1;
+      var nt2 = { id: db.seq.thread++, title: pTitle, content: pDesc || '点击选项投票，欢迎在评论区讨论～', tag: '投票', nickname: pme0.username, user_id: pme0.id, ip_hash: IPH, status: 'visible', pinned: 0, featured: 0, created_at: nowIso(), images: [] };
+      db.threads.push(nt2);
+      var np = { id: db.seq.poll++, thread_id: nt2.id, question: pTitle, ends_at: pEnds, created_at: nowIso() };
+      db.polls.push(np);
+      pOpts.forEach(function (o, i) { db.pollOptions.push({ id: db.seq.pollOpt++, poll_id: np.id, text: o, sort: i }); });
+      save(db);
+      return { ok: true, id: nt2.id, pollId: np.id };
+    }
+    if (method === 'GET' && p === '/api/admin/polls') {
+      var plist = (db.polls || []).slice().sort(function (a, b) { return b.id - a.id; }).map(function (p) {
+        var t = (db.threads || []).find(function (x) { return x.id === p.thread_id; });
+        return { id: p.id, thread_id: p.thread_id, question: p.question, ends_at: p.ends_at, created_at: p.created_at, status: t ? t.status : 'deleted', votes: (db.pollVotes || []).filter(function (v) { return v.poll_id === p.id; }).length };
+      });
+      return { list: plist };
+    }
+    var pclm = p.match(/^\/api\/admin\/poll\/(\d+)\/close$/);
+    if (method === 'POST' && pclm) {
+      var pclId = parseInt(pclm[1], 10);
+      var pclP = (db.polls || []).find(function (x) { return x.id === pclId; });
+      if (pclP) pclP.ends_at = nowIso();
       save(db);
       return { ok: true };
     }

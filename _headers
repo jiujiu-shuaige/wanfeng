@@ -6,3 +6,7 @@
   Cache-Control: public, max-age=300
 /demo.js
   Cache-Control: public, max-age=86400
+/pet.js
+  Cache-Control: public, max-age=86400
+/pet/*
+  Cache-Control: public, max-age=604800

@@ -391,6 +391,12 @@ a.user-link:hover { color: var(--blue); text-decoration: underline; }
 .poll-num { color: var(--muted); font-size: 12.5px; font-weight: 400; white-space: nowrap; }
 .poll-foot { margin-top: 10px; font-size: 12.5px; color: var(--muted); }
 
+/* ===== 分区修改 & 后台分区管理 ===== */
+.tag-edit-wrap { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.tag-select { width: auto; padding: 4px 8px; font-size: 12.5px; border-radius: 8px; }
+.tag-add-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.tag-add-row input { flex: 1; min-width: 160px; max-width: 260px; }
+
 /* ===== 回复图片 & 手机底部导航 ===== */
 .reply-images { grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); max-width: 420px; margin-top: 8px; }
 .mobile-nav {

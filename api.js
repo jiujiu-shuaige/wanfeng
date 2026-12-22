@@ -145,10 +145,12 @@
       return new URLSearchParams(location.search).get(name) || '';
     },
 
-    // 防止 ?next= 被拿去跳到外站
+    // 防止 ?next= 被拿去跳到外站或 javascript: 等危险地址（白名单）
     safeNext: function (next) {
-      if (!next || /^(https?:)?\/\//i.test(next) || next.charAt(0) === '/') return 'index.html';
-      return next;
+      if (!next) return 'index.html';
+      if (/^(index\.html|me\.html|admin\.html)$/.test(next)) return next;
+      if (/^(thread|user)\.html\?id=\d+$/.test(next)) return next;
+      return 'index.html';
     },
 
     applySite: function () {

@@ -31,7 +31,7 @@
   </div>
 
   <script src="config.js"></script>
-  <script src="demo.js"></script>
+  <script>if (location.protocol === 'file:') document.write('<script src="demo.js"><\/script>');</script>
   <script src="api.js"></script>
   <script>
     (function () {
@@ -42,7 +42,7 @@
       var newAvatar = null; // null = 不修改；'' = 删除头像；字符串 = 新头像 dataURL
 
       function avatarHtml(u, cls) {
-        if (u.avatar) return '<div class="' + cls + ' has-img"><img src="' + u.avatar + '" alt="头像"></div>';
+        if (u.avatar) return '<div class="' + cls + ' has-img"><img src="' + WF.esc(u.avatar) + '" alt="头像"></div>';
         return '<div class="' + cls + '">' + WF.esc((u.username || '?').slice(0, 1).toUpperCase()) + '</div>';
       }
 
@@ -152,7 +152,7 @@
           try {
             eMsg.textContent = '正在处理头像…'; eMsg.className = 'form-msg';
             newAvatar = await compressAvatar(f);
-            document.getElementById('avatarPreview').innerHTML = '<div class="avatar has-img"><img src="' + newAvatar + '" alt="头像预览"></div>';
+            document.getElementById('avatarPreview').innerHTML = '<div class="avatar has-img"><img src="' + WF.esc(newAvatar) + '" alt="头像预览"></div>';
             eMsg.textContent = ''; eMsg.className = 'form-msg';
           } catch (err) { eMsg.textContent = err.message; eMsg.className = 'form-msg err'; }
         });

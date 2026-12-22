@@ -1,0 +1,8 @@
+/api.js
+  Cache-Control: public, max-age=86400
+/style.css
+  Cache-Control: public, max-age=86400
+/config.js
+  Cache-Control: public, max-age=300
+/demo.js
+  Cache-Control: public, max-age=86400

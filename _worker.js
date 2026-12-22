@@ -11,7 +11,7 @@ const api = {
     const url = new URL(request.url);
     let path = url.pathname.replace(/\/+$/, '');
     if (!path) path = '/';
-    const h = corsHeaders(env);
+    const h = corsHeaders(env, request);
 
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: h });
@@ -23,10 +23,20 @@ const api = {
 
       // ---------- 公开接口 ----------
       if (request.method === 'GET' && path === '/api/health') {
-        return json({ ok: true, name: '晚风入五中 API', version: 2 }, 200, h);
+        return json({ ok: true, name: '晚风入五中 API', version: 3 }, 200, h);
+      }
+
+      if (request.method === 'GET' && path === '/api/tags') {
+        return json({ list: await getTags(env) }, 200, h);
       }
 
       if (request.method === 'GET' && path === '/api/posts') {
+        // 边缘缓存：帖子列表 5 秒（减少 D1 回源）
+        const cache = (typeof caches !== 'undefined') ? caches.default : null;
+        const cacheKey = new Request(url.toString(), { method: 'GET' });
+        if (cache) {
+          try { const hit = await cache.match(cacheKey); if (hit) return hit; } catch (e) {}
+        }
         const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10) || 1);
         const limit = Math.min(30, Math.max(1, parseInt(url.searchParams.get('limit') || '20', 10) || 20));
         const tag = (url.searchParams.get('tag') || '').trim();
@@ -35,7 +45,7 @@ const api = {
 
         const conds = ["t.status = 'visible'"];
         const binds = [];
-        if (tag && TAGS.includes(tag)) { conds.push('t.tag = ?'); binds.push(tag); }
+        if (tag) { conds.push('t.tag = ?'); binds.push(tag); }
         if (q) {
           const like = '%' + likeEsc(q) + '%';
           conds.push("(t.title LIKE ? ESCAPE '\\' OR t.content LIKE ? ESCAPE '\\')");
@@ -47,7 +57,7 @@ const api = {
           `SELECT t.id, t.title, substr(t.content, 1, 140) AS excerpt, t.tag, t.nickname,
                   t.user_id AS author_id,
                   COALESCE(u.title, '') AS author_title, COALESCE(u.role, 'user') AS author_role,
-                  t.pinned, t.featured, t.created_at,
+                  t.bg_color, t.pinned, t.featured, t.created_at,
                   (SELECT COUNT(*) FROM replies r WHERE r.thread_id = t.id AND r.status = 'visible') AS reply_count,
                   (SELECT COUNT(*) FROM likes l WHERE l.thread_id = t.id) AS like_count,
                   (SELECT COUNT(*) FROM images i WHERE i.thread_id = t.id) AS image_count
@@ -57,8 +67,10 @@ const api = {
         const totalRow = await env.DB.prepare(`SELECT COUNT(*) AS c FROM threads t WHERE ${where}`).bind(...binds).first();
         const total = (totalRow && totalRow.c) || 0;
         const list = rows.results || [];
-        const cacheH = Object.assign({}, h, { 'Cache-Control': 'public, max-age=10, stale-while-revalidate=20' });
-        return json({ list, total, page, limit, hasMore: offset + list.length < total }, 200, cacheH);
+        const cacheH = Object.assign({}, h, { 'Cache-Control': 'public, max-age=5, stale-while-revalidate=20' });
+        const resp = json({ list, total, page, limit, hasMore: offset + list.length < total }, 200, cacheH);
+        if (cache) { try { await cache.put(cacheKey, resp.clone()); } catch (e) {} }
+        return resp;
       }
 
       // ---------- 公开个人主页 ----------
@@ -110,11 +122,11 @@ const api = {
         thread.like_count = (likeCount && likeCount.c) || 0;
         thread.liked = !!liked;
         const imgRows = await env.DB.prepare('SELECT id, reply_id FROM images WHERE thread_id = ? ORDER BY id ASC').bind(id).all();
-        const allImgs = imgRows.results || [];
-        thread.images = allImgs.filter(function (x) { return !x.reply_id; }).map(function (x) { return { id: x.id, url: '/api/images/' + x.id }; });
+        const allImgs = (imgRows.results || []).map(function (x) { return { id: x.id, reply_id: x.reply_id, url: '/api/images/' + x.id, thumbUrl: '/api/images/' + x.id + '?thumb=1' }; });
+        thread.images = allImgs.filter(function (x) { return !x.reply_id; }).map(function (x) { return { id: x.id, url: x.url, thumbUrl: x.thumbUrl }; });
         const repList = replies.results || [];
         for (let ri = 0; ri < repList.length; ri++) {
-          repList[ri].images = allImgs.filter(function (x) { return x.reply_id === repList[ri].id; }).map(function (x) { return { id: x.id, url: '/api/images/' + x.id }; });
+          repList[ri].images = allImgs.filter(function (x) { return x.reply_id === repList[ri].id; }).map(function (x) { return { id: x.id, url: x.url, thumbUrl: x.thumbUrl }; });
         }
 
         // 投票（如果有）
@@ -136,7 +148,10 @@ const api = {
             id: prow.id, question: prow.question, ends_at: prow.ends_at, created_at: prow.created_at,
             ended: !!(prow.ends_at && prow.ends_at <= now),
             total: total, votedOptionId: myVote,
-            options: (opts.results || []).map(function (o) { return { id: o.id, text: o.text, count: cmap[o.id] || 0 }; })
+            options: (opts.results || []).map(function (o) {
+              var c = cmap[o.id] || 0;
+              return { id: o.id, text: o.text, count: c, pct: total ? Math.round(c * 100 / total) : 0 };
+            })
           };
         }
         return json({ thread, replies: repList, poll: poll }, 200, h);
@@ -151,7 +166,9 @@ const api = {
         if (!user) return json({ error: '请先登录再发帖' }, 401, h);
         const title = clean(body.title);
         const content = clean(body.content);
-        const tag = TAGS.includes(clean(body.tag)) ? clean(body.tag) : '闲聊';
+        const tagList = await getTags(env);
+        const reqTag = clean(body.tag);
+        const tag = tagList.includes(reqTag) ? reqTag : (tagList.includes('闲聊') ? '闲聊' : (tagList[0] || '闲聊'));
         const nickname = user.username;
 
         const imgs = parseImages(body.images);
@@ -172,8 +189,8 @@ const api = {
         ).bind(title, content, tag, nickname, iph, status, now, user.id).run();
         const newId = res.meta.last_row_id;
         for (let i = 0; i < imgs.list.length; i++) {
-          await env.DB.prepare('INSERT INTO images (thread_id, user_id, reply_id, mime, data, created_at) VALUES (?, ?, NULL, ?, ?, ?)')
-            .bind(newId, user.id, imgs.list[i].mime, imgs.list[i].b64, now).run();
+          await env.DB.prepare('INSERT INTO images (thread_id, user_id, reply_id, mime, data, thumb, created_at) VALUES (?, ?, NULL, ?, ?, ?, ?)')
+            .bind(newId, user.id, imgs.list[i].mime, imgs.list[i].b64, imgs.list[i].thumb || '', now).run();
         }
         return json({ ok: true, id: newId, nickname, pending, imageCount: imgs.list.length }, 201, h);
       }
@@ -218,8 +235,8 @@ const api = {
         ).bind(id, content, nickname, iph, replyTo, status, now, user.id).run();
         const replyId = res.meta.last_row_id;
         for (let i = 0; i < rimgs.list.length; i++) {
-          await env.DB.prepare('INSERT INTO images (thread_id, user_id, reply_id, mime, data, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-            .bind(id, user.id, replyId, rimgs.list[i].mime, rimgs.list[i].b64, now).run();
+          await env.DB.prepare('INSERT INTO images (thread_id, user_id, reply_id, mime, data, thumb, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+            .bind(id, user.id, replyId, rimgs.list[i].mime, rimgs.list[i].b64, rimgs.list[i].thumb || '', now).run();
         }
         return json({ ok: true, id: replyId, nickname, pending, imageCount: rimgs.list.length }, 201, h);
       }
@@ -239,6 +256,24 @@ const api = {
         return json({ ok: true, liked: !exist, like_count: (c && c.c) || 0 }, 200, h);
       }
 
+      // ---------- 作者修改自己帖子的分区 ----------
+      let tgm = path.match(/^\/api\/posts\/(\d+)\/tag$/);
+      if (request.method === 'POST' && tgm) {
+        const tid = parseInt(tgm[1], 10);
+        const user = await getAuthUser(request, env);
+        if (!user) return json({ error: '请先登录' }, 401, h);
+        const body = await readJson(request);
+        const tag = clean(body.tag);
+        const th = await env.DB.prepare('SELECT id, user_id, status, tag FROM threads WHERE id = ?').bind(tid).first();
+        if (!th || th.status === 'deleted') return json({ error: '帖子不存在或已被删除' }, 404, h);
+        if (!th.user_id || th.user_id !== user.id) return json({ error: '只能修改自己帖子的分区' }, 403, h);
+        if (th.tag === '投票' || tag === '投票') return json({ error: '投票帖的分区不能修改' }, 400, h);
+        const tagList = await getTags(env);
+        if (!tagList.includes(tag)) return json({ error: '分区不存在' }, 400, h);
+        await env.DB.prepare('UPDATE threads SET tag = ? WHERE id = ?').bind(tag, tid).run();
+        return json({ ok: true, tag: tag }, 200, h);
+      }
+
       // ---------- 投票 ----------
       let vtm = path.match(/^\/api\/posts\/(\d+)\/vote$/);
       if (request.method === 'POST' && vtm) {
@@ -254,25 +289,40 @@ const api = {
         const optId = parseInt(body.optionId, 10);
         const opt = await env.DB.prepare('SELECT id FROM poll_options WHERE id = ? AND poll_id = ?').bind(optId, pol.id).first();
         if (!opt) return json({ error: '选项不对' }, 400, h);
-        const existed = await env.DB.prepare('SELECT 1 AS x FROM poll_votes WHERE poll_id = ? AND user_id = ?').bind(pol.id, user.id).first();
-        if (existed) return json({ error: '你已经投过票了' }, 400, h);
-        await env.DB.prepare('INSERT INTO poll_votes (poll_id, option_id, user_id, created_at) VALUES (?, ?, ?, ?)')
+        const vres = await env.DB.prepare('INSERT OR IGNORE INTO poll_votes (poll_id, option_id, user_id, created_at) VALUES (?, ?, ?, ?)')
           .bind(pol.id, optId, user.id, now).run();
+        if (!vres.meta || !vres.meta.changes) return json({ error: '你已经投过票了' }, 400, h);
         return json({ ok: true }, 200, h);
       }
 
       if (request.method === 'POST' && path === '/api/reports') {
+        const ruser = await getAuthUser(request, env);
+        if (!ruser) return json({ error: '请先登录再举报' }, 401, h);
         const body = await readJson(request);
         const targetType = clean(body.targetType);
         const targetId = parseInt(body.targetId, 10);
         const reason = clean(body.reason).slice(0, 200);
         if (!['thread', 'reply'].includes(targetType) || !targetId) return json({ error: '参数不对' }, 400, h);
-        await env.DB.prepare('INSERT INTO reports (target_type, target_id, reason, created_at, handled) VALUES (?, ?, ?, ?, 0)')
-          .bind(targetType, targetId, reason || '未填写原因', now).run();
 
-        // 被举报达到 3 次（未处理）→ 自动隐藏，等管理员确认
+        // 目标必须存在且可见
+        const targetOk = targetType === 'thread'
+          ? await env.DB.prepare("SELECT id FROM threads WHERE id = ? AND status = 'visible'").bind(targetId).first()
+          : await env.DB.prepare("SELECT id FROM replies WHERE id = ? AND status = 'visible'").bind(targetId).first();
+        if (!targetOk) return json({ error: '内容不存在或已被删除' }, 404, h);
+
+        const reporter = 'u' + ruser.id;
+        // 举报频率限制：同一用户每分钟最多 5 条
+        const recentR = await env.DB.prepare('SELECT COUNT(*) AS c FROM reports WHERE reporter = ? AND created_at > ?')
+          .bind(reporter, new Date(Date.now() - 60000).toISOString()).first();
+        if ((recentR && recentR.c) >= 5) return json({ error: '举报太频繁了，休息一会儿再试～' }, 429, h);
+
+        const ins = await env.DB.prepare('INSERT OR IGNORE INTO reports (target_type, target_id, reason, created_at, handled, reporter) VALUES (?, ?, ?, ?, 0, ?)')
+          .bind(targetType, targetId, reason || '未填写原因', now, reporter).run();
+        if (!ins.meta || !ins.meta.changes) return json({ ok: true, already: true, autoHidden: false }, 200, h);
+
+        // 不同举报人达到 3 人（未处理）→ 自动隐藏，等管理员确认
         const pendingRow = await env.DB.prepare(
-          'SELECT COUNT(*) AS c FROM reports WHERE target_type = ? AND target_id = ? AND handled = 0'
+          'SELECT COUNT(DISTINCT reporter) AS c FROM reports WHERE target_type = ? AND target_id = ? AND handled = 0'
         ).bind(targetType, targetId).first();
         let autoHidden = false;
         if (pendingRow && pendingRow.c >= 3) {
@@ -318,7 +368,7 @@ const api = {
         const username = clean(body.username);
         const password = String(body.password == null ? '' : body.password);
         // 登录不强制人机验证（已有密码 + 连续错 10 次锁 10 分钟）；人机验证只用于注册
-        const lockKey = 'ulogin_fail_' + iph;
+        const lockKey = 'ulogin_fail_' + iph + '_' + encodeURIComponent(username).slice(0, 48);
         const lockRow = await env.DB.prepare('SELECT value FROM settings WHERE key = ?').bind(lockKey).first();
         let rec = null;
         if (lockRow && lockRow.value) { try { rec = JSON.parse(lockRow.value); } catch (e) { rec = null; } }
@@ -422,10 +472,11 @@ const api = {
       if (request.method === 'GET' && im) {
         const imgId = parseInt(im[1], 10);
         const row = await env.DB.prepare(
-          "SELECT i.mime, i.data FROM images i JOIN threads t ON t.id = i.thread_id WHERE i.id = ? AND t.status = 'visible'"
+          "SELECT i.mime, i.data, i.thumb, i.reply_id FROM images i JOIN threads t ON t.id = i.thread_id LEFT JOIN replies r ON r.id = i.reply_id WHERE i.id = ? AND t.status = 'visible' AND (i.reply_id IS NULL OR i.reply_id = 0 OR r.status = 'visible')"
         ).bind(imgId).first();
         if (!row) return new Response(JSON.stringify({ error: '图片不存在' }), { status: 404, headers: Object.assign({ 'Content-Type': 'application/json; charset=utf-8' }, h) });
-        const bin = atob(row.data);
+        const wantThumb = url.searchParams.get('thumb') === '1';
+        const bin = atob((wantThumb && row.thumb) ? row.thumb : row.data);
         const bytes = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
         return new Response(bytes, {
@@ -523,7 +574,7 @@ const api = {
 
       if (request.method === 'GET' && path === '/api/admin/threads') {
         const rows = await env.DB.prepare(
-          `SELECT t.id, t.title, t.tag, t.nickname, t.status, t.pinned, t.featured, t.created_at,
+          `SELECT t.id, t.title, t.tag, t.nickname, t.status, t.pinned, t.featured, t.bg_color, t.created_at,
                   (SELECT COUNT(*) FROM replies r WHERE r.thread_id = t.id AND r.status = 'visible') AS reply_count,
                   (SELECT COUNT(*) FROM replies r WHERE r.thread_id = t.id AND r.status = 'pending') AS pending_replies,
                   (SELECT COUNT(*) FROM reports rp WHERE rp.target_type = 'thread' AND rp.target_id = t.id AND rp.handled = 0) AS report_count
@@ -700,6 +751,73 @@ const api = {
         return json({ ok: true }, 200, h);
       }
 
+      // ----- 帖子背景色 / 彻底删除 -----
+      let bgr = path.match(/^\/api\/admin\/thread\/(\d+)\/bg$/);
+      if (request.method === 'POST' && bgr) {
+        const tid = parseInt(bgr[1], 10);
+        const body = await readJson(request);
+        const color = clean(body.color);
+        if (color && !/^#[0-9a-fA-F]{6}$/.test(color)) return json({ error: '颜色格式要像 #FFE9DC' }, 400, h);
+        const t = await env.DB.prepare('SELECT id FROM threads WHERE id = ?').bind(tid).first();
+        if (!t) return json({ error: '帖子不存在' }, 404, h);
+        await env.DB.prepare('UPDATE threads SET bg_color = ? WHERE id = ?').bind(color, tid).run();
+        return json({ ok: true, bg_color: color }, 200, h);
+      }
+
+      let pgr = path.match(/^\/api\/admin\/thread\/(\d+)\/purge$/);
+      if (request.method === 'POST' && pgr) {
+        const tid = parseInt(pgr[1], 10);
+        const body = await readJson(request);
+        const t = await env.DB.prepare('SELECT id, status FROM threads WHERE id = ?').bind(tid).first();
+        if (!t) return json({ error: '帖子不存在' }, 404, h);
+        if (t.status !== 'deleted') return json({ error: '请先删除帖子，再彻底删除' }, 400, h);
+        if (clean(body.confirm) !== '彻底删除') return json({ error: '需要输入「彻底删除」确认' }, 400, h);
+        const rp = await env.DB.prepare('SELECT id FROM replies WHERE thread_id = ?').bind(tid).all();
+        const rids = (rp.results || []).map(function (x) { return x.id; });
+        await env.DB.prepare('DELETE FROM images WHERE thread_id = ?').bind(tid).run();
+        const po = await env.DB.prepare('SELECT id FROM polls WHERE thread_id = ?').bind(tid).all();
+        for (const p of (po.results || [])) {
+          await env.DB.prepare('DELETE FROM poll_votes WHERE poll_id = ?').bind(p.id).run();
+          await env.DB.prepare('DELETE FROM poll_options WHERE poll_id = ?').bind(p.id).run();
+        }
+        await env.DB.prepare('DELETE FROM polls WHERE thread_id = ?').bind(tid).run();
+        await env.DB.prepare("DELETE FROM reports WHERE target_type = 'thread' AND target_id = ?").bind(tid).run();
+        for (const rid of rids) {
+          await env.DB.prepare("DELETE FROM reports WHERE target_type = 'reply' AND target_id = ?").bind(rid).run();
+        }
+        await env.DB.prepare('DELETE FROM replies WHERE thread_id = ?').bind(tid).run();
+        await env.DB.prepare('DELETE FROM likes WHERE thread_id = ?').bind(tid).run();
+        await env.DB.prepare('DELETE FROM threads WHERE id = ?').bind(tid).run();
+        return json({ ok: true }, 200, h);
+      }
+
+      // ----- 分区管理 -----
+      if (request.method === 'GET' && path === '/api/admin/tags') {
+        const rows = await env.DB.prepare(
+          `SELECT tg.name AS name, (SELECT COUNT(*) FROM threads t WHERE t.tag = tg.name) AS post_count
+           FROM tags tg ORDER BY tg.sort ASC, tg.name ASC`
+        ).all();
+        return json({ list: rows.results || [] }, 200, h);
+      }
+      if (request.method === 'POST' && path === '/api/admin/tags') {
+        const body = await readJson(request);
+        const name = clean(body.name).slice(0, 8);
+        if (!name || /[\s\/\\]/.test(name) || containsLink(name)) return json({ error: '分区名要 1～8 个字，不能带空格或链接' }, 400, h);
+        const cnt = await env.DB.prepare('SELECT COUNT(*) AS c FROM tags').first();
+        if ((cnt && cnt.c) >= 30) return json({ error: '分区最多 30 个' }, 400, h);
+        const ex = await env.DB.prepare('SELECT name FROM tags WHERE name = ?').bind(name).first();
+        if (ex) return json({ error: '这个分区已经有了' }, 409, h);
+        await env.DB.prepare('INSERT INTO tags (name, sort, created_at) VALUES (?, ?, ?)').bind(name, 100, now).run();
+        return json({ ok: true }, 201, h);
+      }
+      if (request.method === 'POST' && path === '/api/admin/tags/delete') {
+        const body = await readJson(request);
+        const name = clean(body.name);
+        if (name === '闲聊' || name === '投票') return json({ error: '「闲聊」和「投票」不能删除' }, 400, h);
+        await env.DB.prepare('DELETE FROM tags WHERE name = ?').bind(name).run();
+        return json({ ok: true }, 200, h);
+      }
+
       // ----- 按账号控制设备锁 -----
       let dlk = path.match(/^\/api\/admin\/user\/(\d+)\/device-lock$/);
       if (request.method === 'POST' && dlk) {
@@ -821,11 +939,18 @@ const api = {
 };
 
 // ===== 工具函数 =====
-function corsHeaders(env) {
+function corsHeaders(env, request) {
+  const allowList = ['https://wanfengjiu.top', 'https://www.wanfengjiu.top'];
+  let origin = env.ALLOWED_ORIGIN || '';
+  if (!origin) {
+    const reqOrigin = (request && request.headers) ? (request.headers.get('Origin') || '') : '';
+    origin = (reqOrigin && allowList.indexOf(reqOrigin) !== -1) ? reqOrigin : 'https://wanfengjiu.top';
+  }
   return {
-    'Access-Control-Allow-Origin': env.ALLOWED_ORIGIN || '*',
+    'Access-Control-Allow-Origin': origin,
+    'Vary': 'Origin',
     'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type,X-Admin-Token',
+    'Access-Control-Allow-Headers': 'Content-Type,X-Admin-Token,X-Session-Token,X-Device-Id,X-Device-Label',
     'Access-Control-Max-Age': '86400'
   };
 }
@@ -870,13 +995,26 @@ function parseImages(arr) {
   if (arr == null) return { list: [] };
   if (!Array.isArray(arr)) return { error: '图片格式不对', list: [] };
   if (arr.length > 9) return { error: '一个帖子最多只能加 9 张图片', list: [] };
+  const re = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/;
   const list = [];
   for (let i = 0; i < arr.length; i++) {
-    const s = String(arr[i] == null ? '' : arr[i]);
-    const m = s.match(/^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/);
+    const it = arr[i];
+    let full = '', thumb = '';
+    if (it && typeof it === 'object') {
+      full = String(it.full == null ? '' : it.full);
+      thumb = String(it.thumb == null ? '' : it.thumb);
+    } else {
+      full = String(it == null ? '' : it);
+    }
+    const m = full.match(re);
     if (!m) return { error: '有图片格式不支持（只支持 jpg / png / webp）', list: [] };
     if (m[2].length > 720000) return { error: '有图片太大了（单张处理后不能超过约 500KB）', list: [] };
-    list.push({ mime: 'image/' + m[1], b64: m[2] });
+    let tb64 = '';
+    if (thumb) {
+      const tm = thumb.match(re);
+      if (tm && tm[2].length <= 120000) tb64 = tm[2];
+    }
+    list.push({ mime: 'image/' + m[1], b64: m[2], thumb: tb64 });
   }
   return { list: list };
 }
@@ -904,6 +1042,15 @@ async function ipHash(request) {
 function defaultNickname(iph) {
   const n = parseInt(iph.slice(0, 4), 16) % 1000;
   return '晚风#' + String(n).padStart(3, '0');
+}
+
+async function getTags(env) {
+  try {
+    const rows = await env.DB.prepare('SELECT name FROM tags ORDER BY sort ASC, name ASC').all();
+    const list = (rows.results || []).map(function (r) { return r.name; });
+    if (list.length) return list;
+  } catch (e) {}
+  return TAGS.slice();
 }
 
 async function reviewOn(env) {
@@ -1026,7 +1173,7 @@ async function getAuthUser(request, env) {
   if (row.device_lock) {
     const allowed = await env.DB.prepare('SELECT device_id FROM allowed_devices WHERE user_id = ?').bind(row.id).all();
     const ids = (allowed.results || []).map(function (x) { return x.device_id; });
-    if (ids.length > 0 && ids.indexOf(row.session_device || '') === -1) return null;
+    if (ids.length === 0 || ids.indexOf(row.session_device || '') === -1) return null;
     const rawDev = (request.headers.get('X-Device-Id') || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
     if (rawDev && row.session_device && rawDev !== row.session_device) return null;
   }

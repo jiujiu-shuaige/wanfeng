@@ -43,6 +43,7 @@
       pollOptions: [],
       pollVotes: [],
       captchas: {},
+      tags: ['闲聊', '悄悄话', '感谢', '祝福', '寻物', '点歌', '学习', '投票'],
       settings: { review_mode: 'off' },
       seq: { thread: 4, reply: 6, report: 1, ban: 1, user: 1, poll: 1, pollOpt: 1 }
     };
@@ -134,6 +135,32 @@
     return /(https?:\/\/|www\.)/i.test(text);
   }
 
+  function parseDemoImages(arr) {
+    if (arr == null) return { list: [] };
+    if (!Array.isArray(arr)) return { error: '图片格式不对' };
+    if (arr.length > 9) return { error: '一个帖子最多只能加 9 张图片' };
+    var re = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+    var out = [];
+    for (var i = 0; i < arr.length; i++) {
+      var it = arr[i]; var full = '', thumb = '';
+      if (it && typeof it === 'object') { full = String(it.full || ''); thumb = String(it.thumb || ''); } else full = String(it || '');
+      if (!re.test(full)) return { error: '有图片格式不支持（只支持 jpg / png / webp）' };
+      if (full.length > 720000) return { error: '有图片太大了（单张处理后不能超过约 500KB）' };
+      if (thumb && (!re.test(thumb) || thumb.length > 120000)) thumb = '';
+      out.push({ full: full, thumb: thumb });
+    }
+    return { list: out };
+  }
+
+  function demoImgUrl(src) {
+    if (src && typeof src === 'object') return src.full;
+    return src;
+  }
+  function demoImgThumb(src) {
+    if (src && typeof src === 'object') return src.thumb || src.full;
+    return src;
+  }
+
   // 管理员口令验证：同一身份连续错 5 次，暂停 10 分钟
   function checkAdmin(db, opt) {
     var du = currentUser(db, opt);
@@ -197,6 +224,10 @@
         replyCount: (db.replies || []).filter(function (r) { return r.user_id === puid && r.status === 'visible'; }).length,
         likeCount: likeTotal, threads: pths, replies: prps
       };
+    }
+
+    if (method === 'GET' && p === '/api/tags') {
+      return { list: (db.tags && db.tags.length ? db.tags : TAGS).slice() };
     }
 
     // ---------- 图形验证码 ----------
@@ -315,7 +346,7 @@
         return {
           id: t.id, title: t.title, excerpt: t.content.slice(0, 140), tag: t.tag, nickname: t.nickname,
           author_title: au.title, author_role: au.role, author_id: t.user_id || null,
-          pinned: t.pinned || 0, featured: t.featured || 0, created_at: t.created_at,
+          pinned: t.pinned || 0, featured: t.featured || 0, bg_color: t.bg_color || '', created_at: t.created_at,
           reply_count: replyCount(db, t.id), like_count: likeCount(db, t.id),
           image_count: (t.images || []).length
         };
@@ -334,12 +365,12 @@
       thread.author_title = tau.title;
       thread.author_role = tau.role;
       thread.author_id = t.user_id || null;
-      thread.images = (t.images || []).map(function (src, i) { return { id: i + 1, url: src }; });
+      thread.images = (t.images || []).map(function (src, i) { return { id: i + 1, url: demoImgUrl(src), thumbUrl: demoImgThumb(src) }; });
       thread.like_count = likeCount(db, id);
       thread.liked = db.likes.some(function (l) { return l.thread_id === id && l.ip_hash === IPH; });
       var reps = db.replies.filter(function (r) { return r.thread_id === id && r.status === 'visible'; }).map(function (r) {
         var rau = titleOf(db, r.user_id);
-        return { id: r.id, thread_id: r.thread_id, content: r.content, nickname: r.nickname, author_id: r.user_id || null, author_title: rau.title, author_role: rau.role, reply_to: r.reply_to || null, created_at: r.created_at, images: (r.images || []).map(function (src, i) { return { id: i + 1, url: src }; }) };
+        return { id: r.id, thread_id: r.thread_id, content: r.content, nickname: r.nickname, author_id: r.user_id || null, author_title: rau.title, author_role: rau.role, reply_to: r.reply_to || null, created_at: r.created_at, images: (r.images || []).map(function (src, i) { return { id: i + 1, url: demoImgUrl(src), thumbUrl: demoImgThumb(src) }; }) };
       });
       var poll = null;
       var prow = (db.polls || []).find(function (p) { return p.thread_id === id; });
@@ -351,7 +382,10 @@
         poll = {
           id: prow.id, question: prow.question, ends_at: prow.ends_at, created_at: prow.created_at,
           ended: !!(prow.ends_at && prow.ends_at <= nowIso()), total: votes.length, votedOptionId: mvote ? mvote.option_id : null,
-          options: popts.map(function (o) { return { id: o.id, text: o.text, count: votes.filter(function (v) { return v.option_id === o.id; }).length }; })
+          options: popts.map(function (o) {
+            var c = votes.filter(function (v) { return v.option_id === o.id; }).length;
+            return { id: o.id, text: o.text, count: c, pct: votes.length ? Math.round(c * 100 / votes.length) : 0 };
+          })
         };
       }
       return { thread: thread, replies: reps, poll: poll };
@@ -362,14 +396,9 @@
       if (ban) fail(banMessage(ban), 403);
       var title = clean(body.title);
       var content = clean(body.content);
-      var imgsIn = (body.images == null) ? [] : body.images;
-      if (!Array.isArray(imgsIn)) fail('图片格式不对');
-      if (imgsIn.length > 9) fail('一个帖子最多只能加 9 张图片');
-      for (var ii = 0; ii < imgsIn.length; ii++) {
-        var sImg = String(imgsIn[ii] || '');
-        if (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(sImg)) fail('有图片格式不支持（只支持 jpg / png / webp）');
-        if (sImg.length > 720000) fail('有图片太大了（单张处理后不能超过约 500KB）');
-      }
+      var imgsParsed = parseDemoImages(body.images);
+      if (imgsParsed.error) fail(imgsParsed.error);
+      var imgsIn = imgsParsed.list;
       if (title.length < 2 || title.length > 60) fail('标题要 2～60 个字');
       if (!content && !imgsIn.length) fail('内容不能为空');
       if (content.length > 2000) fail('内容最多 2000 字');
@@ -379,7 +408,7 @@
       if (!puser) fail('请先登录再发帖', 401);
       var pending = db.settings.review_mode === 'on';
       var nt = {
-        id: db.seq.thread++, title: title, content: content, tag: TAGS.indexOf(clean(body.tag)) !== -1 ? clean(body.tag) : '闲聊',
+        id: db.seq.thread++, title: title, content: content, tag: (db.tags || TAGS).indexOf(clean(body.tag)) !== -1 ? clean(body.tag) : '闲聊',
         nickname: puser.username, user_id: puser.id, ip_hash: IPH, status: pending ? 'pending' : 'visible',
         pinned: 0, featured: 0, created_at: nowIso(), images: imgsIn.slice()
       };
@@ -396,14 +425,9 @@
       var tt = db.threads.find(function (x) { return x.id === tid && x.status === 'visible'; });
       if (!tt) fail('帖子不存在或已被删除', 404);
       var rc = clean(body.content);
-      var rImgs = (body.images == null) ? [] : body.images;
-      if (!Array.isArray(rImgs)) fail('图片格式不对');
-      if (rImgs.length > 9) fail('一个回复最多只能加 9 张图片');
-      for (var ri = 0; ri < rImgs.length; ri++) {
-        var sRimg = String(rImgs[ri] || '');
-        if (!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(sRimg)) fail('有图片格式不支持（只支持 jpg / png / webp）');
-        if (sRimg.length > 720000) fail('有图片太大了（单张处理后不能超过约 500KB）');
-      }
+      var rParsed = parseDemoImages(body.images);
+      if (rParsed.error) fail(rParsed.error);
+      var rImgs = rParsed.list;
       if (!rc && !rImgs.length) fail('回复不能为空');
       if (rc.length > 500) fail('回复最多 500 字');
       if (containsLink(rc)) fail('回复里不能带网址链接');
@@ -439,6 +463,22 @@
       return { ok: true, liked: liked, like_count: likeCount(db, lid) };
     }
 
+    var tgm = p.match(/^\/api\/posts\/(\d+)\/tag$/);
+    if (method === 'POST' && tgm) {
+      var tgTid = parseInt(tgm[1], 10);
+      var tgUser = currentUser(db, opt);
+      if (!tgUser) fail('请先登录', 401);
+      var tgTh = (db.threads || []).find(function (x) { return x.id === tgTid; });
+      if (!tgTh || tgTh.status === 'deleted') fail('帖子不存在或已被删除', 404);
+      if (!tgTh.user_id || tgTh.user_id !== tgUser.id) fail('只能修改自己帖子的分区', 403);
+      var tgName = clean(body.tag);
+      if (tgTh.tag === '投票' || tgName === '投票') fail('投票帖的分区不能修改', 400);
+      if ((db.tags || TAGS).indexOf(tgName) === -1) fail('分区不存在', 400);
+      tgTh.tag = tgName;
+      save(db);
+      return { ok: true, tag: tgName };
+    }
+
     var vtm = p.match(/^\/api\/posts\/(\d+)\/vote$/);
     if (method === 'POST' && vtm) {
       var vtid = parseInt(vtm[1], 10);
@@ -459,24 +499,25 @@
     }
 
     if (method === 'POST' && p === '/api/reports') {
+      var rUser = currentUser(db, opt);
+      if (!rUser) fail('请先登录再举报', 401);
       var rType = clean(body.targetType);
       var rId = parseInt(body.targetId, 10);
-      if (['thread', 'reply'].indexOf(rType) === -1 || !rId) fail('参数不对');
-      db.reports.push({
-        id: db.seq.report++, target_type: rType, target_id: rId,
-        reason: clean(body.reason).slice(0, 200) || '未填写原因', created_at: nowIso(), handled: 0
-      });
-      // 被举报达到 3 次（未处理）→ 自动隐藏
-      var pendingReports = db.reports.filter(function (r) { return r.target_type === rType && r.target_id === rId && !r.handled; }).length;
+      if (['thread', 'reply'].indexOf(rType) === -1 || !rId) fail('参数不对', 400);
+      var tgt = rType === 'thread' ? (db.threads || []).find(function (x) { return x.id === rId && x.status === 'visible'; }) : (db.replies || []).find(function (x) { return x.id === rId && x.status === 'visible'; });
+      if (!tgt) fail('内容不存在或已被删除', 404);
+      var reporter = 'u' + rUser.id;
+      var dup = (db.reports || []).some(function (r) { return r.target_type === rType && r.target_id === rId && r.reporter === reporter && !r.handled; });
+      if (dup) return { ok: true, already: true, autoHidden: false };
+      db.reports.push({ id: db.seq.report++, target_type: rType, target_id: rId, reporter: reporter, reason: clean(body.reason).slice(0, 200) || '未填写原因', created_at: nowIso(), handled: 0 });
+      // 不同举报人达到 3 人（未处理）→ 自动隐藏
+      var rpSet = {};
+      (db.reports || []).forEach(function (r) { if (r.target_type === rType && r.target_id === rId && !r.handled) rpSet[r.reporter || ('legacy-' + r.id)] = 1; });
       var autoHidden = false;
-      if (pendingReports >= 3) {
+      if (Object.keys(rpSet).length >= 3) {
         if (rType === 'thread') {
-          var rt2 = db.threads.find(function (x) { return x.id === rId; });
-          if (rt2 && rt2.status === 'visible') { rt2.status = 'hidden'; autoHidden = true; }
-        } else {
-          var rr2 = db.replies.find(function (x) { return x.id === rId; });
-          if (rr2 && rr2.status === 'visible') { rr2.status = 'hidden'; autoHidden = true; }
-        }
+          if (tgt.status === 'visible') { tgt.status = 'hidden'; autoHidden = true; }
+        } else if (tgt.status === 'visible') { tgt.status = 'hidden'; autoHidden = true; }
       }
       save(db);
       return { ok: true, autoHidden: autoHidden };
@@ -556,6 +597,61 @@
 
     // ---------- 管理 ----------
     if (p.indexOf('/api/admin/') === 0) checkAdmin(db, opt);
+
+    var bgm = p.match(/^\/api\/admin\/thread\/(\d+)\/bg$/);
+    if (method === 'POST' && bgm) {
+      var bgTid = parseInt(bgm[1], 10);
+      var bgColor = clean(body.color);
+      if (bgColor && !/^#[0-9a-fA-F]{6}$/.test(bgColor)) fail('颜色格式要像 #FFE9DC', 400);
+      var bgT = (db.threads || []).find(function (x) { return x.id === bgTid; });
+      if (!bgT) fail('帖子不存在', 404);
+      bgT.bg_color = bgColor;
+      save(db);
+      return { ok: true, bg_color: bgColor };
+    }
+    var pgm = p.match(/^\/api\/admin\/thread\/(\d+)\/purge$/);
+    if (method === 'POST' && pgm) {
+      var pgTid = parseInt(pgm[1], 10);
+      var pgT = (db.threads || []).find(function (x) { return x.id === pgTid; });
+      if (!pgT) fail('帖子不存在', 404);
+      if (pgT.status !== 'deleted') fail('请先删除帖子，再彻底删除', 400);
+      if (clean(body.confirm) !== '彻底删除') fail('需要输入「彻底删除」确认', 400);
+      var pgRids = (db.replies || []).filter(function (r) { return r.thread_id === pgTid; }).map(function (r) { return r.id; });
+      db.threads = (db.threads || []).filter(function (x) { return x.id !== pgTid; });
+      db.replies = (db.replies || []).filter(function (r) { return r.thread_id !== pgTid; });
+      db.likes = (db.likes || []).filter(function (l) { return l.thread_id !== pgTid; });
+      var pgPids = (db.polls || []).filter(function (p) { return p.thread_id === pgTid; }).map(function (p) { return p.id; });
+      db.polls = (db.polls || []).filter(function (p) { return p.thread_id !== pgTid; });
+      db.pollOptions = (db.pollOptions || []).filter(function (o) { return pgPids.indexOf(o.poll_id) === -1; });
+      db.pollVotes = (db.pollVotes || []).filter(function (v) { return pgPids.indexOf(v.poll_id) === -1; });
+      db.reports = (db.reports || []).filter(function (r) {
+        if (r.target_type === 'thread' && r.target_id === pgTid) return false;
+        if (r.target_type === 'reply' && pgRids.indexOf(r.target_id) !== -1) return false;
+        return true;
+      });
+      save(db);
+      return { ok: true };
+    }
+    if (method === 'GET' && p === '/api/admin/tags') {
+      return { list: (db.tags || TAGS).map(function (name) { return { name: name, post_count: (db.threads || []).filter(function (t) { return t.tag === name; }).length }; }) };
+    }
+    if (method === 'POST' && p === '/api/admin/tags') {
+      var ntName = clean(body.name).slice(0, 8);
+      if (!ntName || /[\s\/\\]/.test(ntName) || containsLink(ntName)) fail('分区名要 1～8 个字，不能带空格或链接', 400);
+      if (!db.tags) db.tags = TAGS.slice();
+      if (db.tags.length >= 30) fail('分区最多 30 个', 400);
+      if (db.tags.indexOf(ntName) !== -1) fail('这个分区已经有了', 409);
+      db.tags.push(ntName);
+      save(db);
+      return { ok: true };
+    }
+    if (method === 'POST' && p === '/api/admin/tags/delete') {
+      var dtName = clean(body.name);
+      if (dtName === '闲聊' || dtName === '投票') fail('「闲聊」和「投票」不能删除', 400);
+      db.tags = (db.tags || TAGS).filter(function (x) { return x !== dtName; });
+      save(db);
+      return { ok: true };
+    }
 
     if (method === 'GET' && p === '/api/admin/users') {
       var ulist = (db.users || []).map(function (u) {
@@ -697,7 +793,7 @@
       return {
         list: db.threads.slice().sort(function (a, b) { return b.id - a.id; }).map(function (t) {
           return {
-            id: t.id, title: t.title, tag: t.tag, nickname: t.nickname, status: t.status,
+            id: t.id, title: t.title, tag: t.tag, nickname: t.nickname, status: t.status, bg_color: t.bg_color || '',
             pinned: t.pinned || 0, featured: t.featured || 0, created_at: t.created_at,
             reply_count: replyCount(db, t.id),
             pending_replies: db.replies.filter(function (r) { return r.thread_id === t.id && r.status === 'pending'; }).length,

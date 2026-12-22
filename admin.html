@@ -73,6 +73,13 @@
       </div>
 
       <div class="admin-box collapsed">
+        <h3>🏷️ 分区管理</h3>
+        <div class="snapshot" style="margin-bottom:8px">管理员可新增/删除分区；发帖时可选，作者可在帖子页修改自己帖子的分区（「闲聊」「投票」不能删）。</div>
+        <div class="tag-add-row"><input type="text" id="newTagName" maxlength="8" placeholder="新分区名（1～8 个字）"><button class="btn primary small" id="addTagBtn">添加分区</button><span class="form-msg" id="tagMsg"></span></div>
+        <div id="tagList" style="margin-top:10px"><div class="loading" style="padding:10px 0">加载中…</div></div>
+      </div>
+
+      <div class="admin-box collapsed">
         <h3>📊 发起投票</h3>
         <div class="snapshot" style="margin-bottom:8px">只有管理员能发起。发布后会作为一条帖子出现在首页（分类：投票）。</div>
         <label for="pollTitle">投票标题</label>
@@ -112,7 +119,7 @@
   </div>
 
   <script src="config.js"></script>
-  <script src="demo.js"></script>
+  <script>if (location.protocol === 'file:') document.write('<script src="demo.js"><\/script>');</script>
   <script src="api.js"></script>
   <script>
     (function () {
@@ -130,6 +137,8 @@
       var threadsEl = document.getElementById('threads');
       var bansEl = document.getElementById('bans');
       var pollListEl = document.getElementById('pollList');
+      var tagListEl = document.getElementById('tagList');
+      var tagMsgEl = document.getElementById('tagMsg');
       var usersEl = document.getElementById('users');
       var userDetailEl = document.getElementById('userDetail');
       var replyBox = document.getElementById('replyBox');
@@ -240,6 +249,8 @@
                 '<a class="btn small" href="thread.html?id=' + t.id + '" target="_blank">查看</a>' +
                 '<button class="btn small" data-act="pin" data-id="' + t.id + '" data-to="' + (t.pinned ? 0 : 1) + '">' + (t.pinned ? '取消置顶' : '置顶') + '</button>' +
                 '<button class="btn small" data-act="feature" data-id="' + t.id + '" data-to="' + (t.featured ? 0 : 1) + '">' + (t.featured ? '取消精华' : '加精') + '</button>' +
+                '<button class="btn small" data-act="setBg" data-id="' + t.id + '" data-bg="' + WF.esc(t.bg_color || '') + '">🎨 背景色</button>' +
+                (t.status === 'deleted' ? '<button class="btn small danger" data-act="purge" data-id="' + t.id + '">彻底删除</button>' : '') +
                 statusBtns('thread', t.id, t.status) +
               '</div>' +
             '</div>';
@@ -269,6 +280,30 @@
           replyList.innerHTML = '<div class="empty" style="padding:14px 0">' + WF.esc(e.message) + '</div>';
         }
       }
+
+      async function loadTags() {
+        try {
+          var data = await adminApi('/api/admin/tags');
+          var list = data.list || [];
+          tagListEl.innerHTML = list.map(function (tg) {
+            var canDel = tg.name !== '闲聊' && tg.name !== '投票';
+            return '<div class="admin-row"><div class="grow"><span class="tag-pill">' + WF.esc(tg.name) + '</span> <span class="snapshot">' + (tg.post_count || 0) + ' 篇帖子</span></div>' +
+              '<div class="ops">' + (canDel ? '<button class="btn small danger" data-act="delTag" data-name="' + WF.esc(tg.name) + '">删除</button>' : '<span class="snapshot">内置</span>') + '</div></div>';
+          }).join('');
+        } catch (e) { tagListEl.innerHTML = '<div class="snapshot">' + WF.esc(e.message) + '</div>'; }
+      }
+
+      document.getElementById('addTagBtn').addEventListener('click', async function () {
+        var inp = document.getElementById('newTagName');
+        var name = inp.value.trim();
+        tagMsgEl.textContent = ''; tagMsgEl.className = 'form-msg';
+        try {
+          await adminApi('/api/admin/tags', 'POST', { name: name });
+          inp.value = '';
+          tagMsgEl.textContent = '已添加'; tagMsgEl.className = 'form-msg ok';
+          await loadTags();
+        } catch (e) { tagMsgEl.textContent = e.message; tagMsgEl.className = 'form-msg err'; }
+      });
 
       async function loadPolls() {
         try {
@@ -327,7 +362,7 @@
           var allowedIds = {};
           allowed.forEach(function (a) { allowedIds[a.device_id] = 1; });
           var av = u.avatar
-            ? '<div class="avatar has-img" style="width:52px;height:52px"><img src="' + u.avatar + '" alt="头像"></div>'
+            ? '<div class="avatar has-img" style="width:52px;height:52px"><img src="' + WF.esc(u.avatar) + '" alt="头像"></div>'
             : '<div class="avatar" style="width:52px;height:52px;font-size:20px">' + WF.esc((u.username || '?').slice(0, 1).toUpperCase()) + '</div>';
           var html = '<div class="ud-head">' + av +
             '<div class="grow"><b>#' + u.id + ' ' + WF.esc(u.username) + '</b>' + (u.title ? '<span class="title-badge">' + WF.esc(u.title) + '</span>' : '') +
@@ -378,7 +413,7 @@
       }
 
       async function refreshAll() {
-        await Promise.all([loadSettings(), loadBans(), loadUsers(), loadPolls(), loadReports(), loadThreads()]);
+        await Promise.all([loadSettings(), loadBans(), loadUsers(), loadPolls(), loadTags(), loadReports(), loadThreads()]);
         if (openThreadId) await loadReplies(openThreadId);
       }
 
@@ -442,6 +477,23 @@
             if (roleTo === 'user' && !confirm('确定取消这个账号的管理员身份吗？')) return;
             await adminApi('/api/admin/user/' + btn.getAttribute('data-id') + '/role', 'POST', { role: roleTo });
             await refreshAll();
+          } else if (act === 'setBg') {
+            var bg = prompt('输入背景色（#RRGGBB），留空 = 清除：\n示例：#FFF3D6 暖黄、#FFE9DC 浅橙、#E3F0FF 浅蓝、#E0F7F1 薄荷', btn.getAttribute('data-bg') || '');
+            if (bg === null) return;
+            await adminApi('/api/admin/thread/' + btn.getAttribute('data-id') + '/bg', 'POST', { color: bg.trim() });
+            await refreshAll();
+          } else if (act === 'purge') {
+            if (!confirm('⚠️ 彻底删除后无法恢复！\n帖子、回复、图片、投票、点赞、举报记录都会被永久删除。\n确定继续吗？')) return;
+            var pc = prompt('请输入「彻底删除」四个字确认：', '');
+            if (pc === null) return;
+            await adminApi('/api/admin/thread/' + btn.getAttribute('data-id') + '/purge', 'POST', { confirm: pc.trim() });
+            alert('已彻底删除');
+            await refreshAll();
+          } else if (act === 'delTag') {
+            var dtn = btn.getAttribute('data-name');
+            if (!confirm('确定删除分区「' + dtn + '」吗？已用这个分区的帖子会保留原分区名。')) return;
+            await adminApi('/api/admin/tags/delete', 'POST', { name: dtn });
+            await loadTags();
           } else if (act === 'toggleDeviceLock') {
             var luid = btn.getAttribute('data-id');
             var lto = btn.getAttribute('data-to') === '1';
@@ -477,9 +529,6 @@
         var desc = document.getElementById('pollDesc').value.trim();
         var opts = document.getElementById('pollOptions').value.split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean);
         var endsVal = document.getElementById('pollEnds').value;
-        if (title.length < 2) { msg.textContent = '标题至少 2 个字'; msg.className = 'form-msg err'; return; }
-        if (opts.length < 2) { msg.textContent = '至少要有 2 个选项（每行一个）'; msg.className = 'form-msg err'; return; }
-        if (opts.length > 10) { msg.textContent = '最多 10 个选项'; msg.className = 'form-msg err'; return; }
         var endsAt = endsVal ? new Date(endsVal).toISOString() : '';
         try {
           var res = await adminApi('/api/admin/polls', 'POST', { title: title, description: desc, options: opts, endsAt: endsAt });

@@ -42,8 +42,9 @@
 
       var currentUser = null;
       var replyImages = [];
-      var loginUrl = 'login.html?next=' + encodeURIComponent('thread.html?id=' + WF.param('id'));
-      var id = WF.param('id');
+      var tidFromPath = (location.pathname.match(/^\/t\/(\d+)\/?$/) || [])[1] || '';
+      var id = WF.param('id') || tidFromPath;
+      var loginUrl = 'login.html?next=' + encodeURIComponent('thread.html?id=' + id);
 
       function compressImage(file) {
         return new Promise(function (resolve, reject) {

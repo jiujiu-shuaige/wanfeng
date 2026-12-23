@@ -58,7 +58,7 @@ const api = {
           let xml = '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n';
           xml += '  <url><loc>' + origin + '/</loc><changefreq>hourly</changefreq><priority>1.0</priority></url>\n';
           for (const t of list) {
-            xml += '  <url><loc>' + origin + '/thread?id=' + t.id + '</loc><lastmod>' + xmlEsc(t.created_at || '') + '</lastmod><changefreq>daily</changefreq><priority>0.8</priority></url>\n';
+            xml += '  <url><loc>' + origin + '/t/' + t.id + '</loc><lastmod>' + xmlEsc(t.created_at || '') + '</lastmod><changefreq>daily</changefreq><priority>0.8</priority></url>\n';
           }
           xml += '</urlset>\n';
           return new Response(xml, { status: 200, headers: { 'Content-Type': 'application/xml; charset=utf-8', 'Cache-Control': 'public, max-age=300' } });
@@ -67,7 +67,7 @@ const api = {
         let rss = '<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0"><channel>\n';
         rss += '<title>晚风入五中</title><link>' + origin + '/</link><description>五中人的校园树洞 · 发帖 · 回复 · 分享</description><language>zh-CN</language>\n';
         for (const t of list.slice(0, 20)) {
-          const link = origin + '/thread?id=' + t.id;
+          const link = origin + '/t/' + t.id;
           rss += '<item><title>' + xmlEsc(t.title) + '</title><link>' + link + '</link><guid isPermaLink="true">' + link + '</guid><description>' + xmlEsc(t.excerpt || '') + '</pubDate>' + new Date(t.created_at || Date.now()).toUTCString() + '</pubDate></item>\n';
         }
         rss += '</channel></rss>\n';
@@ -1472,7 +1472,7 @@ async function seoPage(request, env) {
   const url = new URL(request.url);
   const path = url.pathname;
   const origin = url.origin;
-  if (path === '/' || path === '/index.html') {
+  if (path === '/' || path === '/index.html' || path === '/home') {
     if (url.search) return env.ASSETS.fetch(request);
     let rows = [];
     try {
@@ -1489,17 +1489,24 @@ async function seoPage(request, env) {
     let cards = '';
     for (const t of rows) {
       const bg = (t.bg_color && /^#[0-9a-fA-F]{6}$/.test(t.bg_color)) ? ' style="background:' + t.bg_color + ';border-color:' + t.bg_color + '"' : '';
-      cards += '<a class="thread-card" href="thread?id=' + t.id + '"' + bg + '>'
+      cards += '<a class="thread-card" href="/t/' + t.id + '"' + bg + '>'
         + '<h2 class="title">' + (t.pinned ? '<span class="badge-pin">置顶</span>' : '') + (t.featured ? '<span class="badge-feature">精华</span>' : '') + escHtml(t.title) + '</h2>'
         + '<div class="excerpt">' + escHtml(t.excerpt) + '</div>'
         + '<div class="meta"><span class="tag-pill">' + escHtml(t.tag) + '</span><span>' + escHtml(t.nickname || '无主') + '</span><span>' + escHtml(String(t.created_at || '').slice(0, 10)) + '</span><span class="likes">👍 ' + (t.like_count || 0) + '</span><span class="replies">💬 ' + (t.reply_count || 0) + '</span></div></a>';
     }
+    const headers1 = new Headers(res.headers);
+    headers1.set('Cache-Control', 'no-store, max-age=0');
+    headers1.set('CDN-Cache-Control', 'no-store');
+    headers1.delete('ETag');
+    headers1.delete('Last-Modified');
+    const res1 = new Response(await res.text(), { status: res.status, headers: headers1 });
     return new HTMLRewriter().on('#list', {
       element(el) { el.setInnerContent(cards, { html: true }); }
-    }).transform(res);
+    }).transform(res1);
   }
-  if (path === '/thread.html' || path === '/thread') {
-    const id = parseInt(url.searchParams.get('id') || '0', 10);
+  let tidMatch = path.match(/^\/t\/(\d+)\/?$/);
+  if (path === '/thread.html' || path === '/thread' || tidMatch) {
+    const id = tidMatch ? parseInt(tidMatch[1], 10) : parseInt(url.searchParams.get('id') || '0', 10);
     if (!id) return env.ASSETS.fetch(request);
     let t = null, replies = [];
     try {
@@ -1514,7 +1521,7 @@ async function seoPage(request, env) {
     if (!res.ok) return env.ASSETS.fetch(request);
     const pageTitle = t.title + ' · 晚风入五中';
     const desc = String(t.content || '').replace(/\s+/g, ' ').slice(0, 120);
-    const canon = origin + '/thread?id=' + t.id;
+    const canon = origin + '/t/' + t.id;
     const headExtra = '<meta name="description" content="' + escHtml(desc) + '">'
       + '<link rel="canonical" href="' + canon + '">'
       + '<meta property="og:type" content="article">'
@@ -1532,7 +1539,13 @@ async function seoPage(request, env) {
     let html = await res.text();
     html = html.replace(/<title>[\s\S]*?<\/title>/i, '<title>' + escHtml(pageTitle) + '</title>');
     html = html.replace(/<\/head>/i, headExtra + '</head>');
-    const res2 = new Response(html, { status: res.status, headers: res.headers });
+    const h2 = new Headers(res.headers);
+    h2.set('Cache-Control', 'no-store, max-age=0');
+    h2.set('CDN-Cache-Control', 'no-store');
+    h2.delete('ETag');
+    h2.delete('Last-Modified');
+    h2.delete('Content-Length');
+    const res2 = new Response(html, { status: res.status, headers: h2 });
     return new HTMLRewriter()
       .on('#content', { element(el) { el.setInnerContent(article, { html: true }); } })
       .transform(res2);
@@ -1550,7 +1563,7 @@ export default {
     if (path === '/robots.txt' || path === '/sitemap.xml' || path === '/rss.xml') {
       return api.fetch(request, env);
     }
-    if (request.method === 'GET' && (path === '/' || path === '/index.html' || path === '/thread.html' || path === '/thread')) {
+    if (request.method === 'GET' && (path === '/' || path === '/index.html' || path === '/home' || path === '/thread.html' || path === '/thread' || /^\/t\/\d+\/?$/.test(path))) {
       try { return await seoPage(request, env); } catch (e) {}
     }
     return env.ASSETS.fetch(request);

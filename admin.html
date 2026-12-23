@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>管理后台 · 晚风入五中</title>
   <link rel="stylesheet" href="style.css">
+  <script>try{if(localStorage.getItem('wf_theme')==='dark')document.documentElement.setAttribute('data-theme','dark');}catch(e){}</script>
 </head>
 <body>
   <div class="topbar">
@@ -332,6 +333,7 @@
             var isAdmin = u.role === 'admin';
             return '<div class="admin-row">' +
               '<div class="grow"><b>#' + u.id + ' ' + WF.esc(u.username) + '</b>' +
+                (u.nickname ? ' <span class="snapshot">昵称：' + WF.esc(u.nickname) + '</span>' : '') +
                 (u.title ? '<span class="title-badge">' + WF.esc(u.title) + '</span>' : '') +
                 (isAdmin ? ' <span class="st visible">管理员</span>' : '') +
                 (u.device_lock ? ' <span class="st hidden">设备锁</span>' : '') +
@@ -339,10 +341,12 @@
                 (u.bio ? '<div class="snapshot">简介：' + WF.esc(u.bio) + '</div>' : '') +
                 '<div class="snapshot">加入于 ' + WF.esc(WF.fmtTime(u.created_at)) + ' · 帖子 ' + (u.thread_count || 0) + ' · 回复 ' + (u.reply_count || 0) +
                 ' · 设备 ' + (u.device_count || 0) + (u.last_seen ? ' · 最近登录 ' + WF.esc(u.last_device || '') + ' ' + WF.esc(WF.fmtTime(u.last_seen)) : ' · 还没登录记录') +
+                (u.last_ip ? ' · IP ' + WF.esc(u.last_ip) : '') +
                 '</div></div>' +
               '<div class="ops">' +
                 '<button class="btn small primary" data-act="userDetail" data-id="' + u.id + '">详情</button>' +
                 '<button class="btn small" data-act="editTitle" data-id="' + u.id + '" data-title="' + WF.esc(u.title || '') + '">改头衔</button>' +
+                '<button class="btn small danger" data-act="purgeUser" data-id="' + u.id + '" data-name="' + WF.esc(u.username) + '">彻底注销</button>' +
                 (isAdmin
                   ? '<button class="btn small danger" data-act="setRole" data-id="' + u.id + '" data-role="user">取消管理员</button>'
                   : '<button class="btn small" data-act="setRole" data-id="' + u.id + '" data-role="admin">设为管理员</button>') +
@@ -365,7 +369,7 @@
             ? '<div class="avatar has-img" style="width:52px;height:52px"><img src="' + WF.esc(u.avatar) + '" alt="头像"></div>'
             : '<div class="avatar" style="width:52px;height:52px;font-size:20px">' + WF.esc((u.username || '?').slice(0, 1).toUpperCase()) + '</div>';
           var html = '<div class="ud-head">' + av +
-            '<div class="grow"><b>#' + u.id + ' ' + WF.esc(u.username) + '</b>' + (u.title ? '<span class="title-badge">' + WF.esc(u.title) + '</span>' : '') +
+            '<div class="grow"><b>#' + u.id + ' ' + WF.esc(u.username) + '</b>' + (u.nickname ? ' <span class="snapshot">昵称：' + WF.esc(u.nickname) + '</span>' : '') + (u.title ? '<span class="title-badge">' + WF.esc(u.title) + '</span>' : '') +
             (u.role === 'admin' ? ' <span class="st visible">管理员</span>' : '') +
             '<div class="snapshot">加入于 ' + WF.esc(WF.fmtTime(u.created_at)) + ' · 简介：' + (u.bio ? WF.esc(u.bio) : '（空）') + '</div></div>' +
             '<button class="btn small" data-act="closeUserDetail">关闭</button></div>';
@@ -373,6 +377,10 @@
           html += '<div class="admin-row"><div class="grow"><b>设备锁</b> <span class="st ' + (u.device_lock ? 'visible' : 'hidden') + '">' + (u.device_lock ? '已开启' : '未开启') + '</span>' +
             '<div class="snapshot">' + (u.device_lock ? '该账号只能在已授权设备上登录' : '开启后该账号只能在已授权设备上登录（会自动授权它最近登录的设备）') + '</div></div>' +
             '<div class="ops"><button class="btn small ' + (u.device_lock ? '' : 'primary') + '" data-act="toggleDeviceLock" data-id="' + u.id + '" data-to="' + (u.device_lock ? 0 : 1) + '">' + (u.device_lock ? '关闭设备锁' : '开启设备锁') + '</button></div></div>';
+
+          html += '<div class="admin-row"><div class="grow"><b>彻底注销账号</b>' +
+            '<div class="snapshot">永久删除该账号及登录/设备记录（无法恢复）；它发的帖子会保留但设为隐藏、作者改为「无主」，回复也会匿名成「无主」。需要输入确认词和管理员密钥（ADMIN_TOKEN）</div></div>' +
+            '<div class="ops"><button class="btn small danger" data-act="purgeUser" data-id="' + u.id + '" data-name="' + WF.esc(u.username) + '">彻底注销</button></div></div>';
 
           html += '<div class="snapshot" style="margin:10px 0 4px"><b>已授权设备（' + allowed.length + '）</b></div>';
           if (!allowed.length) html += '<div class="snapshot">暂无授权设备' + (u.device_lock ? '（该账号下次登录会自动绑定当前设备）' : '') + '</div>';
@@ -385,7 +393,7 @@
           if (!dvs.length) html += '<div class="snapshot">还没有设备记录</div>';
           else html += dvs.map(function (dv) {
             return '<div class="admin-row"><div class="grow"><b>' + WF.esc(dv.label || '未知设备') + '</b>' + (dv.allowed ? ' <span class="st visible">已授权</span>' : '') +
-              '<div class="snapshot">编号 ' + WF.esc(String(dv.device_id || '').slice(0, 8)) + '… · 首次 ' + WF.esc(WF.fmtTime(dv.first_seen)) + ' · 最近 ' + WF.esc(WF.fmtTime(dv.last_seen)) + ' · 共 ' + (dv.login_count || 0) + ' 次</div></div>' +
+              '<div class="snapshot">编号 ' + WF.esc(String(dv.device_id || '').slice(0, 8)) + '… · 首次 ' + WF.esc(WF.fmtTime(dv.first_seen)) + ' · 最近 ' + WF.esc(WF.fmtTime(dv.last_seen)) + ' · 共 ' + (dv.login_count || 0) + ' 次' + (dv.ip ? ' · IP ' + WF.esc(dv.ip) : '') + '</div></div>' +
               '<div class="ops">' + (dv.allowed ? '' : '<button class="btn small primary" data-act="adminAllowDevice" data-uid="' + u.id + '" data-did="' + WF.esc(dv.device_id) + '" data-label="' + WF.esc(dv.label || '') + '">授权</button>') + '</div></div>';
           }).join('');
 
@@ -393,7 +401,7 @@
           if (others.length) {
             html += '<div class="snapshot" style="margin:10px 0 4px"><b>尝试登录被拒的设备</b></div>';
             html += others.map(function (x) {
-              return '<div class="admin-row"><div class="grow"><b>' + WF.esc(x.label || '未知设备') + '</b><div class="snapshot">编号 ' + WF.esc(String(x.device_id || '').slice(0, 8)) + '… · 最近 ' + WF.esc(WF.fmtTime(x.last_at)) + ' · ' + (x.logins || 0) + ' 次</div></div>' +
+              return '<div class="admin-row"><div class="grow"><b>' + WF.esc(x.label || '未知设备') + '</b><div class="snapshot">编号 ' + WF.esc(String(x.device_id || '').slice(0, 8)) + '… · 最近 ' + WF.esc(WF.fmtTime(x.last_at)) + ' · ' + (x.logins || 0) + ' 次' + (x.ip ? ' · IP ' + WF.esc(x.ip) : '') + '</div></div>' +
                 '<div class="ops"><button class="btn small primary" data-act="adminAllowDevice" data-uid="' + u.id + '" data-did="' + WF.esc(x.device_id) + '" data-label="' + WF.esc(x.label || '') + '">授权此设备</button></div></div>';
             }).join('');
           }
@@ -403,7 +411,7 @@
           else html += logs.map(function (lg) {
             return '<div class="admin-row"><div class="grow">' + WF.esc(lg.device_label || '未知设备') +
               ' <span class="st ' + (lg.success ? 'visible' : 'deleted') + '">' + (lg.success ? '登录成功' : '登录失败') + '</span>' +
-              '<div class="snapshot">' + WF.esc(WF.fmtTime(lg.created_at)) + ' · 设备编号 ' + WF.esc(String(lg.device_id || '').slice(0, 8)) + '…</div></div></div>';
+              '<div class="snapshot">' + WF.esc(WF.fmtTime(lg.created_at)) + ' · 设备编号 ' + WF.esc(String(lg.device_id || '').slice(0, 8)) + '…' + (lg.ip ? ' · IP ' + WF.esc(lg.ip) : '') + '</div></div></div>';
           }).join('');
 
           userDetailEl.innerHTML = html;
@@ -471,6 +479,21 @@
             var newTitle = prompt('给这个账号设置头衔（最多 12 个字，留空 = 不显示）：', btn.getAttribute('data-title') || '');
             if (newTitle === null) return;
             await adminApi('/api/admin/user/' + btn.getAttribute('data-id') + '/title', 'POST', { title: newTitle.trim().slice(0, 12) });
+            await refreshAll();
+          } else if (act === 'purgeUser') {
+            var kid = btn.getAttribute('data-id');
+            var kname = btn.getAttribute('data-name') || ('#' + kid);
+            if (!confirm('⚠️ 彻底注销账号「' + kname + '」后无法恢复！\n\n该账号会被永久删除，登录/设备记录清空；它发的帖子会保留但设为隐藏，作者改为「无主」，回复也会变为「无主」。\n确定继续吗？')) return;
+            var kc = prompt('请输入「彻底注销」四个字确认：', '');
+            if (kc === null) return;
+            if (kc.trim() !== '彻底注销') { alert('输入不对，已取消'); return; }
+            var kkey = prompt('请输入管理员密钥（ADMIN_TOKEN）确认：', '');
+            if (kkey === null) return;
+            if (!kkey.trim()) { alert('需要管理员密钥才能彻底注销'); return; }
+            var kres = await adminApi('/api/admin/user/' + kid + '/purge', 'POST', { confirm: '彻底注销', adminKey: kkey.trim() });
+            alert('已彻底注销：隐藏帖子 ' + (kres.threads || 0) + ' 篇，匿名回复 ' + (kres.replies || 0) + ' 条');
+            userDetailEl.hidden = true;
+            userDetailEl.innerHTML = '';
             await refreshAll();
           } else if (act === 'setRole') {
             var roleTo = btn.getAttribute('data-role');

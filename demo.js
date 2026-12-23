@@ -76,7 +76,7 @@
       var raw = localStorage.getItem(KEY);
       if (raw) {
         var db = JSON.parse(raw);
-        if (db && db.threads && db.replies && db.seq) return db;
+        if (db && db.threads && db.replies && db.seq) { if (!db.favorites) db.favorites = []; return db; }
       }
     } catch (e) {}
     var d = seed();
@@ -250,7 +250,7 @@
 
     // ---------- 账号 ----------
     if (method === 'POST' && p === '/api/auth/register') {
-      var rname = clean(body.username);
+      var rname = clean(body.username).replace(/\s+/g, '');
       var rpwd = String(body.password == null ? '' : body.password);
       var capRec = db.captchas && db.captchas[body.captchaId];
       if (capRec) delete db.captchas[body.captchaId];
@@ -258,17 +258,17 @@
       if (!/^[A-Za-z0-9_\u4e00-\u9fa5]{2,16}$/.test(rname)) fail('用户名要 2～16 位，只能用中文、字母、数字、下划线', 400);
       if (rpwd.length < 6 || rpwd.length > 64) fail('密码要 6～64 位', 400);
       if ((db.users || []).some(function (u) { return u.username === rname; })) fail('这个用户名已经有人用了，换一个', 409);
-      var nu = { id: db.seq.user++, username: rname, password: rpwd, role: rname === 'admin' ? 'admin' : 'user', title: rname === 'admin' ? '站长' : '', avatar: '', bio: '', device_lock: 0, created_at: nowIso() };
+      var nu = { id: db.seq.user++, username: rname, nickname: '', password: rpwd, role: rname === 'admin' ? 'admin' : 'user', title: rname === 'admin' ? '站长' : '', avatar: '', bio: '', device_lock: 0, created_at: nowIso() };
       db.users.push(nu);
       var ntoken = 'demo_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
       db.sessions[ntoken] = nu.id;
       recordDemoDevice(db, opt, nu.id, true);
       save(db);
-      return { ok: true, token: ntoken, user: { id: nu.id, username: nu.username, role: nu.role, title: nu.title, avatar: '', bio: '', created_at: nu.created_at } };
+      return { ok: true, token: ntoken, user: { id: nu.id, username: nu.username, nickname: '', role: nu.role, title: nu.title, avatar: '', bio: '', created_at: nu.created_at } };
     }
 
     if (method === 'POST' && p === '/api/auth/login') {
-      var lname = clean(body.username);
+      var lname = clean(body.username).replace(/\s+/g, '');
       var lpwd = String(body.password == null ? '' : body.password);
       if (!db.ulock) db.ulock = { fails: 0, until: null };
       if (db.ulock.until && db.ulock.until > nowIso()) fail('密码错误次数过多，请稍后再试', 429);
@@ -298,7 +298,7 @@
       db.sessions[ltoken] = lu.id;
       recordDemoDevice(db, opt, lu.id, true);
       save(db);
-      return { ok: true, token: ltoken, user: { id: lu.id, username: lu.username, role: lu.role || 'user', title: lu.title || '', avatar: lu.avatar || '', bio: lu.bio || '', created_at: lu.created_at } };
+      return { ok: true, token: ltoken, user: { id: lu.id, username: lu.username, nickname: lu.nickname || '', role: lu.role || 'user', title: lu.title || '', avatar: lu.avatar || '', bio: lu.bio || '', created_at: lu.created_at } };
     }
 
     if (method === 'POST' && p === '/api/auth/logout') {
@@ -312,7 +312,7 @@
       if (!mu) fail('未登录', 401);
       var myThreads = (db.threads || []).filter(function (t) { return t.user_id === mu.id; }).length;
       var myReplies = (db.replies || []).filter(function (r) { return r.user_id === mu.id && r.status === 'visible'; }).length;
-      return { user: { id: mu.id, username: mu.username, role: mu.role || 'user', title: mu.title || '', avatar: mu.avatar || '', bio: mu.bio || '', device_lock: mu.device_lock ? 1 : 0, created_at: mu.created_at }, threadCount: myThreads, replyCount: myReplies };
+      return { user: { id: mu.id, username: mu.username, nickname: mu.nickname || '', role: mu.role || 'user', title: mu.title || '', avatar: mu.avatar || '', bio: mu.bio || '', device_lock: mu.device_lock ? 1 : 0, created_at: mu.created_at }, threadCount: myThreads, replyCount: myReplies };
     }
 
     if (method === 'GET' && p === '/api/me/threads') {
@@ -368,6 +368,9 @@
       thread.images = (t.images || []).map(function (src, i) { return { id: i + 1, url: demoImgUrl(src), thumbUrl: demoImgThumb(src) }; });
       thread.like_count = likeCount(db, id);
       thread.liked = db.likes.some(function (l) { return l.thread_id === id && l.ip_hash === IPH; });
+      thread.favorite_count = (db.favorites || []).filter(function (f) { return f.thread_id === id; }).length;
+      var favCur = currentUser(db, opt);
+      thread.favorited = !!(favCur && (db.favorites || []).some(function (f) { return f.thread_id === id && f.user_id === favCur.id; }));
       var reps = db.replies.filter(function (r) { return r.thread_id === id && r.status === 'visible'; }).map(function (r) {
         var rau = titleOf(db, r.user_id);
         return { id: r.id, thread_id: r.thread_id, content: r.content, nickname: r.nickname, author_id: r.user_id || null, author_title: rau.title, author_role: rau.role, reply_to: r.reply_to || null, created_at: r.created_at, images: (r.images || []).map(function (src, i) { return { id: i + 1, url: demoImgUrl(src), thumbUrl: demoImgThumb(src) }; }) };
@@ -409,7 +412,7 @@
       var pending = db.settings.review_mode === 'on';
       var nt = {
         id: db.seq.thread++, title: title, content: content, tag: (db.tags || TAGS).indexOf(clean(body.tag)) !== -1 ? clean(body.tag) : '闲聊',
-        nickname: puser.username, user_id: puser.id, ip_hash: IPH, status: pending ? 'pending' : 'visible',
+        nickname: puser.nickname || puser.username, user_id: puser.id, ip_hash: IPH, status: pending ? 'pending' : 'visible',
         pinned: 0, featured: 0, created_at: nowIso(), images: imgsIn.slice()
       };
       db.threads.push(nt);
@@ -442,7 +445,7 @@
       var pending2 = db.settings.review_mode === 'on';
       var nr = {
         id: db.seq.reply++, thread_id: tid, content: rc,
-        nickname: ruser.username, user_id: ruser.id, ip_hash: IPH, reply_to: replyTo,
+        nickname: ruser.nickname || ruser.username, user_id: ruser.id, ip_hash: IPH, reply_to: replyTo,
         status: pending2 ? 'pending' : 'visible', created_at: nowIso(), images: rImgs.slice()
       };
       db.replies.push(nr);
@@ -461,6 +464,23 @@
       else { db.likes.push({ thread_id: lid, ip_hash: IPH, created_at: nowIso() }); liked = true; }
       save(db);
       return { ok: true, liked: liked, like_count: likeCount(db, lid) };
+    }
+
+    m = p.match(/^\/api\/posts\/(\d+)\/favorite$/);
+    if (method === 'POST' && m) {
+      var fid = parseInt(m[1], 10);
+      var fUser = currentUser(db, opt);
+      if (!fUser) fail('请先登录再收藏', 401);
+      var fTh = (db.threads || []).find(function (x) { return x.id === fid && x.status === 'visible'; });
+      if (!fTh) fail('帖子不存在或已被删除', 404);
+      if (!db.favorites) db.favorites = [];
+      var fIdx = db.favorites.findIndex(function (f) { return f.user_id === fUser.id && f.thread_id === fid; });
+      var favorited;
+      if (fIdx !== -1) { db.favorites.splice(fIdx, 1); favorited = false; }
+      else { db.favorites.push({ user_id: fUser.id, thread_id: fid, created_at: nowIso() }); favorited = true; }
+      save(db);
+      var fCount = db.favorites.filter(function (f) { return f.thread_id === fid; }).length;
+      return { ok: true, favorited: favorited, favorite_count: fCount };
     }
 
     var tgm = p.match(/^\/api\/posts\/(\d+)\/tag$/);
@@ -523,6 +543,17 @@
       return { ok: true, autoHidden: autoHidden };
     }
 
+    if (method === 'GET' && p === '/api/me/favorites') {
+      var favU = currentUser(db, opt);
+      if (!favU) fail('未登录', 401);
+      var favList = (db.favorites || []).filter(function (f) { return f.user_id === favU.id; }).sort(function (a, b) { return String(b.created_at).localeCompare(String(a.created_at)); }).map(function (f) {
+        var ft = (db.threads || []).find(function (x) { return x.id === f.thread_id; });
+        if (!ft || ft.status !== 'visible') return null;
+        return { id: ft.id, title: ft.title, excerpt: ft.content.slice(0, 120), tag: ft.tag, nickname: ft.nickname, pinned: ft.pinned || 0, featured: ft.featured || 0, created_at: ft.created_at, fav_at: f.created_at, reply_count: replyCount(db, ft.id), like_count: likeCount(db, ft.id), image_count: (ft.images || []).length };
+      }).filter(function (x) { return !!x; });
+      return { list: favList };
+    }
+
     if (method === 'POST' && p === '/api/me/profile') {
       var pfu = currentUser(db, opt);
       if (!pfu) fail('请先登录', 401);
@@ -540,8 +571,20 @@
         }
       }
       pfu.bio = pfbio;
+      if (body.nickname !== undefined) {
+        var pfNick = String(body.nickname == null ? '' : body.nickname).replace(/\s+/g, '');
+        if (pfNick) {
+          if (!/^[A-Za-z0-9_\u4e00-\u9fa5]{2,12}$/.test(pfNick)) fail('昵称要 2～12 位，只能用中文、字母、数字、下划线，不能带空格', 400);
+          if (/^(无主|管理员|站长|版主|官方|系统|admin|administrator|system)$/i.test(pfNick) || /(管理员|站长|版主|无主)/.test(pfNick)) fail('这个昵称不能用，换一个吧', 400);
+          if (containsLink(pfNick)) fail('昵称里不能带网址链接', 400);
+        }
+        pfu.nickname = pfNick;
+        var pfDn = pfNick || pfu.username;
+        (db.threads || []).forEach(function (t) { if (t.user_id === pfu.id) t.nickname = pfDn; });
+        (db.replies || []).forEach(function (r) { if (r.user_id === pfu.id) r.nickname = pfDn; });
+      }
       save(db);
-      return { ok: true, user: { id: pfu.id, username: pfu.username, role: pfu.role || 'user', title: pfu.title || '', avatar: pfu.avatar || '', bio: pfu.bio || '', created_at: pfu.created_at } };
+      return { ok: true, user: { id: pfu.id, username: pfu.username, nickname: pfu.nickname || '', role: pfu.role || 'user', title: pfu.title || '', avatar: pfu.avatar || '', bio: pfu.bio || '', created_at: pfu.created_at } };
     }
 
     if (method === 'GET' && p === '/api/me/devices') {
@@ -657,7 +700,7 @@
       var ulist = (db.users || []).map(function (u) {
         var dvs = (db.devices || []).filter(function (d) { return d.user_id === u.id; }).sort(function (a, b) { return String(b.last_seen).localeCompare(String(a.last_seen)); });
         return {
-          id: u.id, username: u.username, role: u.role || 'user', title: u.title || '', bio: u.bio || '', device_lock: u.device_lock ? 1 : 0,
+          id: u.id, username: u.username, nickname: u.nickname || '', role: u.role || 'user', title: u.title || '', bio: u.bio || '', device_lock: u.device_lock ? 1 : 0,
           has_avatar: u.avatar ? 1 : 0, avatar_size: u.avatar ? u.avatar.length : 0, created_at: u.created_at,
           thread_count: (db.threads || []).filter(function (t) { return t.user_id === u.id; }).length,
           reply_count: (db.replies || []).filter(function (r) { return r.user_id === u.id && r.status === 'visible'; }).length,
@@ -692,6 +735,51 @@
       return { ok: true };
     }
 
+    var kkm = p.match(/^\/api\/admin\/user\/(\d+)\/kick$/);
+    if (method === 'POST' && kkm) {
+      var kUid = parseInt(kkm[1], 10);
+      if (clean(body.adminKey) !== ADMIN) fail('管理员密钥不对', 403);
+      var kT = (db.users || []).find(function (x) { return x.id === kUid; });
+      if (!kT) fail('账号不存在', 404);
+      var kMe = currentUser(db, opt);
+      if (kMe && kMe.id === kUid) fail('不能强制注销当前登录的账号，请换一个管理员账号操作', 400);
+      var kRemoved = 0;
+      Object.keys(db.sessions || {}).forEach(function (tk) {
+        if (db.sessions[tk] === kUid) { delete db.sessions[tk]; kRemoved++; }
+      });
+      save(db);
+      return { ok: true, removed: kRemoved };
+    }
+
+    var pum = p.match(/^\/api\/admin\/user\/(\d+)\/purge$/);
+    if (method === 'POST' && pum) {
+      var pUid = parseInt(pum[1], 10);
+      if (clean(body.adminKey) !== ADMIN) fail('管理员密钥不对', 403);
+      if (clean(body.confirm) !== '彻底注销') fail('需要输入「彻底注销」确认', 400);
+      var pT = (db.users || []).find(function (x) { return x.id === pUid; });
+      if (!pT) fail('账号不存在', 404);
+      var pMe = currentUser(db, opt);
+      if (pMe && pMe.id === pUid) fail('不能彻底注销当前登录的账号，请换一个管理员账号操作', 400);
+      // 帖子保留：改为隐藏、作者变「无主」；回复保留并匿名
+      var pThreads = 0, pReplies = 0;
+      (db.threads || []).forEach(function (t) {
+        if (t.user_id === pUid) {
+          t.status = 'hidden'; t.user_id = null; t.nickname = '无主'; t.pinned = 0; t.featured = 0;
+          pThreads++;
+        }
+      });
+      (db.replies || []).forEach(function (r) {
+        if (r.user_id === pUid) { r.user_id = null; r.nickname = '无主'; pReplies++; }
+      });
+      db.favorites = (db.favorites || []).filter(function (f) { return f.user_id !== pUid; });
+      db.allowedDevices = (db.allowedDevices || []).filter(function (a) { return a.user_id !== pUid; });
+      db.devices = (db.devices || []).filter(function (d) { return d.user_id !== pUid; });
+      Object.keys(db.sessions || {}).forEach(function (tk) { if (db.sessions[tk] === pUid) delete db.sessions[tk]; });
+      db.users = (db.users || []).filter(function (x) { return x.id !== pUid; });
+      save(db);
+      return { ok: true, threads: pThreads, replies: pReplies };
+    }
+
     var udm = p.match(/^\/api\/admin\/user\/(\d+)\/detail$/);
     if (method === 'GET' && udm) {
       var duid = parseInt(udm[1], 10);
@@ -704,7 +792,7 @@
         return { device_id: d.device_id, label: d.label, user_agent: d.user_agent || '', first_seen: d.first_seen, last_seen: d.last_seen, login_count: d.login_count || 0, allowed: !!allowD[d.device_id] };
       });
       return {
-        user: { id: duu.id, username: duu.username, role: duu.role || 'user', title: duu.title || '', avatar: duu.avatar || '', bio: duu.bio || '', device_lock: duu.device_lock ? 1 : 0, created_at: duu.created_at },
+        user: { id: duu.id, username: duu.username, nickname: duu.nickname || '', role: duu.role || 'user', title: duu.title || '', avatar: duu.avatar || '', bio: duu.bio || '', device_lock: duu.device_lock ? 1 : 0, created_at: duu.created_at },
         allowed: alD, devices: ddev, attempts: [], logs: []
       };
     }
@@ -765,7 +853,7 @@
       if (!db.pollVotes) db.pollVotes = [];
       if (!db.seq.poll) db.seq.poll = 1;
       if (!db.seq.pollOpt) db.seq.pollOpt = 1;
-      var nt2 = { id: db.seq.thread++, title: pTitle, content: pDesc || '点击选项投票，欢迎在评论区讨论～', tag: '投票', nickname: pme0.username, user_id: pme0.id, ip_hash: IPH, status: 'visible', pinned: 0, featured: 0, created_at: nowIso(), images: [] };
+      var nt2 = { id: db.seq.thread++, title: pTitle, content: pDesc || '点击选项投票，欢迎在评论区讨论～', tag: '投票', nickname: pme0.nickname || pme0.username, user_id: pme0.id, ip_hash: IPH, status: 'visible', pinned: 0, featured: 0, created_at: nowIso(), images: [] };
       db.threads.push(nt2);
       var np = { id: db.seq.poll++, thread_id: nt2.id, question: pTitle, ends_at: pEnds, created_at: nowIso() };
       db.polls.push(np);

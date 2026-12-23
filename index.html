@@ -3,9 +3,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>晚风入五中</title>
-  <meta name="description" content="校园贴吧 · 匿名发帖 · 自由回复">
+  <title>晚风入五中 · 五中人的校园树洞</title>
+  <meta name="description" content="晚风入五中——五中人的校园树洞：匿名发帖、带图分享、投票互动、点歌寻物、学习交流，公益免费，隐私安全。">
+  <link rel="canonical" href="https://wanfengjiu.top/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="晚风入五中">
+  <meta property="og:title" content="晚风入五中 · 五中人的校园树洞">
+  <meta property="og:description" content="五中人的校园树洞：匿名发帖、带图分享、投票互动、点歌寻物、学习交流。">
+  <meta property="og:url" content="https://wanfengjiu.top/">
+  <meta name="twitter:card" content="summary">
+  <link rel="alternate" type="application/rss+xml" title="晚风入五中 RSS" href="/rss.xml">
   <link rel="stylesheet" href="style.css">
+  <script>try{if(localStorage.getItem('wf_theme')==='dark')document.documentElement.setAttribute('data-theme','dark');}catch(e){}</script>
 </head>
 <body>
   <div class="topbar">
@@ -156,53 +165,79 @@
         });
       }
 
-      async function load() {
-        if (state.loading || !state.hasMore) return;
+      var loadSeq = 0;
+      async function load(force) {
+        if (!force && state.loading) return;
+        if (!state.hasMore) return;
+        var seq = ++loadSeq;
+        var page = state.page, tagNow = state.tag, qNow = state.q;
         state.loading = true;
         loadingEl.hidden = false;
         moreBtn.hidden = true;
         try {
-          var q = '/api/posts?page=' + state.page + '&limit=20' +
-            (state.tag ? '&tag=' + encodeURIComponent(state.tag) : '') +
-            (state.q ? '&q=' + encodeURIComponent(state.q) : '');
+          var q = '/api/posts?page=' + page + '&limit=20' +
+            (tagNow ? '&tag=' + encodeURIComponent(tagNow) : '') +
+            (qNow ? '&q=' + encodeURIComponent(qNow) : '');
           var data = await WF.api(q);
-          if (state.page === 1 && state.q) {
-            listEl.innerHTML = '<div class="search-tip">搜索「' + WF.esc(state.q) + '」：共 ' + (data.total || 0) + ' 条结果　<a href="javascript:void(0)" id="clearSearch">清除搜索</a></div>';
+          if (seq !== loadSeq) return; // 已经有更新的请求了，丢弃旧结果
+          if (page === 1 && qNow) {
+            listEl.innerHTML = '<div class="search-tip">搜索「' + WF.esc(qNow) + '」：共 ' + (data.total || 0) + ' 条结果　<a href="javascript:void(0)" id="clearSearch">清除搜索</a></div>';
             var cs = document.getElementById('clearSearch');
             if (cs) cs.addEventListener('click', function () { state.q = ''; document.getElementById('q').value = ''; reload(); });
           }
-          renderList(data.list || [], state.page === 1 && !!state.q);
+          renderList(data.list || [], page === 1 && !!qNow);
           state.hasMore = !!data.hasMore;
           state.total = data.total || 0;
         } catch (e) {
-          if (state.page === 1) listEl.innerHTML = '<div class="empty">' + WF.esc(e.message) + '</div>';
-          else alert(e.message);
+          if (seq !== loadSeq) return;
+          if (page > 1) {
+            state.page = Math.max(1, page - 1); // 加载更多失败：页码回滚
+            alert(e.message);
+          } else {
+            listEl.innerHTML = '<div class="empty">' + WF.esc(e.message) + '</div>';
+          }
         } finally {
-          state.loading = false;
-          loadingEl.hidden = true;
-          moreBtn.hidden = !state.hasMore;
+          if (seq === loadSeq) {
+            state.loading = false;
+            loadingEl.hidden = true;
+            moreBtn.hidden = !state.hasMore;
+          }
         }
       }
 
       function reload() {
         state.page = 1;
         state.hasMore = true;
-        load();
+        load(true);
       }
 
       moreBtn.addEventListener('click', function () {
+        if (state.loading) return;
         state.page++;
         load();
       });
 
+      function applyTags(list) {
+        state.tags = list;
+        var sel = document.getElementById('fTag');
+        if (sel) sel.innerHTML = list.map(function (tg) { return '<option>' + WF.esc(tg) + '</option>'; }).join('');
+        renderChips();
+      }
+      var cachedTags = null;
+      try {
+        var tagRaw = localStorage.getItem('wf_tags_v1');
+        if (tagRaw) {
+          var tagCache = JSON.parse(tagRaw);
+          if (tagCache && tagCache.t && Date.now() - tagCache.t < 300000 && Array.isArray(tagCache.list) && tagCache.list.length) cachedTags = tagCache.list;
+        }
+      } catch (e) {}
+      if (cachedTags) applyTags(cachedTags);
       renderChips();
       reload();
       WF.api('/api/tags').then(function (d) {
         if (d.list && d.list.length) {
-          state.tags = d.list;
-          var sel = document.getElementById('fTag');
-          if (sel) sel.innerHTML = d.list.map(function (tg) { return '<option>' + WF.esc(tg) + '</option>'; }).join('');
-          renderChips();
+          applyTags(d.list);
+          try { localStorage.setItem('wf_tags_v1', JSON.stringify({ t: Date.now(), list: d.list })); } catch (e) {}
         }
       }).catch(function () {});
 

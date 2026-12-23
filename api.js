@@ -165,7 +165,34 @@
       });
       var y = document.getElementById('year');
       if (y) y.textContent = new Date().getFullYear();
+      if (window.WF && window.WF.injectThemeToggle) window.WF.injectThemeToggle();
       if (window.WF && window.WF.injectMobileNav) window.WF.injectMobileNav();
+    },
+
+    // 顶栏夜间模式开关
+    injectThemeToggle: function () {
+      if (document.getElementById('wfThemeBtn')) return;
+      var nav = document.querySelector('.topbar .nav');
+      if (!nav) return;
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.id = 'wfThemeBtn';
+      b.className = 'theme-toggle';
+      function sync() {
+        var dark = document.documentElement.getAttribute('data-theme') === 'dark';
+        b.textContent = dark ? '☀️' : '🌙';
+        b.title = dark ? '切换到白天模式' : '切换到夜间模式';
+        b.setAttribute('aria-label', b.title);
+      }
+      sync();
+      b.addEventListener('click', function () {
+        var dark = document.documentElement.getAttribute('data-theme') === 'dark';
+        if (dark) document.documentElement.removeAttribute('data-theme');
+        else document.documentElement.setAttribute('data-theme', 'dark');
+        try { localStorage.setItem('wf_theme', dark ? 'light' : 'dark'); } catch (e) {}
+        sync();
+      });
+      nav.appendChild(b);
     },
 
     // 手机端底部导航：一键回首页 / 上一步 / 个人中心

@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>我的账号 · 晚风入五中</title>
   <link rel="stylesheet" href="style.css">
+  <script>try{if(localStorage.getItem('wf_theme')==='dark')document.documentElement.setAttribute('data-theme','dark');}catch(e){}</script>
 </head>
 <body>
   <div class="topbar">
@@ -80,18 +81,23 @@
         }
         var u = me.user;
         var threads = [];
+        var favs = [];
         var dvP = WF.api('/api/me/devices').catch(function (err) { return { error: err.message }; });
         try {
           var d = await WF.api('/api/me/threads');
           threads = d.list || [];
+        } catch (e) {}
+        try {
+          var fd = await WF.api('/api/me/favorites');
+          favs = fd.list || [];
         } catch (e) {}
 
         var html = '' +
           '<div class="profile-card">' +
             avatarHtml(u, 'avatar') +
             '<div class="profile-info">' +
-              '<h2 class="user-link">' + WF.esc(u.username) + (u.title ? '<span class="title-badge">' + WF.esc(u.title) + '</span>' : '') + '</h2>' +
-              '<div class="profile-meta">加入于 ' + WF.esc(WF.fmtTime(u.created_at)) + ' · <a class="blue-link" href="user.html?id=' + encodeURIComponent(u.id) + '">查看我的公开主页</a>' + (u.role === 'admin' ? ' · 管理员账号（<a class="blue-link" href="admin.html">进入后台</a>）' : '') + '</div>' +
+              '<h2 class="user-link">' + WF.esc(u.nickname || u.username) + (u.title ? '<span class="title-badge">' + WF.esc(u.title) + '</span>' : '') + '</h2>' +
+              '<div class="profile-meta">' + (u.nickname ? '账号 ' + WF.esc(u.username) + ' · ' : '') + '加入于 ' + WF.esc(WF.fmtTime(u.created_at)) + ' · <a class="blue-link" href="user.html?id=' + encodeURIComponent(u.id) + '">查看我的公开主页</a>' + (u.role === 'admin' ? ' · 管理员账号（<a class="blue-link" href="admin.html">进入后台</a>）' : '') + '</div>' +
               '<div class="profile-bio">' + (u.bio ? WF.esc(u.bio) : '<span class="bio-empty">还没有简介，点「编辑资料」写一句吧</span>') + '</div>' +
               '<div class="profile-stats">' +
                 '<span><b>' + (me.threadCount || 0) + '</b> 篇帖子</span>' +
@@ -114,6 +120,8 @@
                 '<button class="btn small" type="button" id="avatarClear">不用头像</button>' +
               '</div>' +
             '</div>' +
+            '<label for="nickInput">显示昵称 <span class="opt">（2～12 位，中文/字母/数字/下划线，不能带空格；留空 = 用用户名；和你发过的帖子、回复一起变）</span></label>' +
+            '<input type="text" id="nickInput" maxlength="12" placeholder="留空则显示用户名" value="' + WF.esc(u.nickname || '') + '">' +
             '<label for="bioInput">个人简介 <span class="opt">（最多 100 字，不能带网址）</span></label>' +
             '<textarea id="bioInput" rows="3" maxlength="100" placeholder="介绍一下自己吧……">' + WF.esc(u.bio || '') + '</textarea>' +
             '<div class="form-foot">' +
@@ -127,7 +135,9 @@
           '<div class="reply-head"><h3>📱 登录设备</h3></div>' +
           '<div class="admin-box" id="deviceBox"><div class="loading" style="padding:10px 0">加载中…</div></div>' +
           '<div class="reply-head"><h3>我发的帖子</h3></div>' +
-          '<div class="thread-list" id="myList"></div>';
+          '<div class="thread-list" id="myList"></div>' +
+          '<div class="reply-head"><h3>⭐ 我的收藏</h3></div>' +
+          '<div class="thread-list" id="favList"></div>';
 
         contentEl.innerHTML = html;
 
@@ -143,6 +153,7 @@
         document.getElementById('editCancel').addEventListener('click', function () {
           editMode = false; editBox.hidden = true; newAvatar = null;
           document.getElementById('bioInput').value = u.bio || '';
+          document.getElementById('nickInput').value = u.nickname || '';
           document.getElementById('avatarPreview').innerHTML = avatarHtml(u, 'avatar');
         });
         document.getElementById('avatarFile').addEventListener('change', async function (ev) {
@@ -162,7 +173,8 @@
         });
         document.getElementById('editSave').addEventListener('click', async function () {
           var bio = document.getElementById('bioInput').value.trim();
-          var payload = { bio: bio };
+          var nick = document.getElementById('nickInput').value.replace(/\s+/g, '');
+          var payload = { bio: bio, nickname: nick };
           if (newAvatar !== null) payload.avatar = newAvatar;
           try {
             eMsg.textContent = '保存中…'; eMsg.className = 'form-msg';
@@ -191,6 +203,30 @@
               '</div>';
             listEl.appendChild(a);
           });
+        }
+
+        var favListEl = document.getElementById('favList');
+        if (favListEl) {
+          if (!favs.length) {
+            favListEl.innerHTML = '<div class="empty">还没有收藏帖子，看到喜欢的点一下「☆ 收藏」就会出现在这里</div>';
+          } else {
+            favs.forEach(function (t) {
+              var a = document.createElement('a');
+              a.className = 'thread-card';
+              a.href = 'thread.html?id=' + encodeURIComponent(t.id);
+              a.innerHTML =
+                '<div class="title">' + (t.pinned ? '<span class="badge-pin">置顶</span>' : '') + (t.featured ? '<span class="badge-feature">精华</span>' : '') + WF.esc(t.title) + '</div>' +
+                (t.excerpt ? '<div class="excerpt">' + WF.esc(t.excerpt) + '</div>' : '') +
+                '<div class="meta">' +
+                  '<span class="tag-pill">' + WF.esc(t.tag) + '</span>' +
+                  '<span>楼主 ' + WF.esc(t.nickname || '无主') + '</span>' +
+                  '<span>' + WF.esc(WF.fmtTime(t.created_at)) + '</span>' +
+                  '<span class="likes">👍 ' + (t.like_count || 0) + '</span>' +
+                  '<span class="replies">💬 ' + (t.reply_count || 0) + '</span>' +
+                '</div>';
+              favListEl.appendChild(a);
+            });
+          }
         }
 
         var deviceBox = document.getElementById('deviceBox');

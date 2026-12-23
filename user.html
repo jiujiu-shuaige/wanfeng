@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>个人主页 · 晚风入五中</title>
   <link rel="stylesheet" href="style.css">
+  <script>try{if(localStorage.getItem('wf_theme')==='dark')document.documentElement.setAttribute('data-theme','dark');}catch(e){}</script>
 </head>
 <body>
   <div class="topbar">
@@ -58,7 +59,7 @@
           var d = both[0];
           var meData = both[1];
           var u = d.user;
-          document.title = u.username + ' 的个人主页 · ' + (window.CONFIG.siteName || '晚风入五中');
+          document.title = (u.nickname || u.username) + ' 的个人主页 · ' + (window.CONFIG.siteName || '晚风入五中');
 
           var isMe = !!(meData && meData.user && meData.user.id === u.id);
 
@@ -66,7 +67,8 @@
             '<div class="profile-card">' +
               (u.avatar ? '<div class="avatar has-img"><img src="' + esc(u.avatar) + '" alt="头像"></div>' : '<div class="avatar">' + esc((u.username || '?').slice(0, 1).toUpperCase()) + '</div>') +
               '<div class="profile-info">' +
-                '<h2 class="user-link">' + esc(u.username) + (u.title ? '<span class="title-badge">' + esc(u.title) + '</span>' : '') + '</h2>' +
+                '<h2 class="user-link">' + esc(u.nickname || u.username) + (u.title ? '<span class="title-badge">' + esc(u.title) + '</span>' : '') + '</h2>' +
+                (u.nickname ? '<div class="profile-meta">账号：' + esc(u.username) + '</div>' : '') +
                 '<div class="profile-meta">加入于 ' + esc(WF.fmtTime(u.created_at)) + '</div>' +
                 (u.bio ? '<div class="profile-bio">' + esc(u.bio) + '</div>' : '') +
                 '<div class="profile-stats">' +

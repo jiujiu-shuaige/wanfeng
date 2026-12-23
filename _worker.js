@@ -17,8 +17,15 @@ const api = {
       return new Response(null, { status: 204, headers: h });
     }
 
+    // 限制请求体大小（九张图片 base64 约 6～8MB，上限 9MB）
+    if (request.method === 'POST' || request.method === 'PUT' || request.method === 'PATCH') {
+      const cl = parseInt(request.headers.get('content-length') || '0', 10) || 0;
+      if (cl > 9000000) return json({ error: '提交内容太大了（图片总大小不能超过约 9MB）' }, 413, h);
+    }
+
     try {
       const iph = await ipHash(request);
+      const cip = clientIp(request);
       const now = new Date().toISOString();
 
       // ---------- 公开接口 ----------
@@ -27,7 +34,44 @@ const api = {
       }
 
       if (request.method === 'GET' && path === '/api/tags') {
-        return json({ list: await getTags(env) }, 200, h);
+        // 分区很少变化：边缘缓存 5 分钟
+        const tcache = (typeof caches !== 'undefined') ? caches.default : null;
+        const tkey = new Request(url.origin + '/api/tags', { method: 'GET' });
+        if (tcache) {
+          try { const thit = await tcache.match(tkey); if (thit) return thit; } catch (e) {}
+        }
+        const tresp = json({ list: await getTags(env) }, 200, Object.assign({}, h, { 'Cache-Control': 'public, max-age=300' }));
+        if (tcache) { try { await tcache.put(tkey, tresp.clone()); } catch (e) {} }
+        return tresp;
+      }
+
+      // ---------- SEO：robots / sitemap / RSS ----------
+      if (request.method === 'GET' && (path === '/robots.txt' || path === '/sitemap.xml' || path === '/rss.xml')) {
+        const origin = url.origin;
+        const xmlEsc = function (s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;'); };
+        if (path === '/robots.txt') {
+          return new Response('User-agent: *\nAllow: /\nDisallow: /admin.html\nDisallow: /api/admin/\nSitemap: ' + origin + '/sitemap.xml\n', { status: 200, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=3600' } });
+        }
+        const rows = await env.DB.prepare("SELECT id, title, substr(content, 1, 200) AS excerpt, created_at FROM threads WHERE status = 'visible' ORDER BY id DESC LIMIT 500").all();
+        const list = rows.results || [];
+        if (path === '/sitemap.xml') {
+          let xml = '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n';
+          xml += '  <url><loc>' + origin + '/</loc><changefreq>hourly</changefreq><priority>1.0</priority></url>\n';
+          for (const t of list) {
+            xml += '  <url><loc>' + origin + '/thread.html?id=' + t.id + '</loc><lastmod>' + xmlEsc(t.created_at || '') + '</lastmod><changefreq>daily</changefreq><priority>0.8</priority></url>\n';
+          }
+          xml += '</urlset>\n';
+          return new Response(xml, { status: 200, headers: { 'Content-Type': 'application/xml; charset=utf-8', 'Cache-Control': 'public, max-age=300' } });
+        }
+        // RSS 2.0：最近 20 条
+        let rss = '<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0"><channel>\n';
+        rss += '<title>晚风入五中</title><link>' + origin + '/</link><description>五中人的校园树洞 · 发帖 · 回复 · 分享</description><language>zh-CN</language>\n';
+        for (const t of list.slice(0, 20)) {
+          const link = origin + '/thread.html?id=' + t.id;
+          rss += '<item><title>' + xmlEsc(t.title) + '</title><link>' + link + '</link><guid isPermaLink="true">' + link + '</guid><description>' + xmlEsc(t.excerpt || '') + '</pubDate>' + new Date(t.created_at || Date.now()).toUTCString() + '</pubDate></item>\n';
+        }
+        rss += '</channel></rss>\n';
+        return new Response(rss, { status: 200, headers: { 'Content-Type': 'application/rss+xml; charset=utf-8', 'Cache-Control': 'public, max-age=300' } });
       }
 
       if (request.method === 'GET' && path === '/api/posts') {
@@ -37,9 +81,9 @@ const api = {
         if (cache) {
           try { const hit = await cache.match(cacheKey); if (hit) return hit; } catch (e) {}
         }
-        const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10) || 1);
+        const page = Math.min(1000, Math.max(1, parseInt(url.searchParams.get('page') || '1', 10) || 1));
         const limit = Math.min(30, Math.max(1, parseInt(url.searchParams.get('limit') || '20', 10) || 20));
-        const tag = (url.searchParams.get('tag') || '').trim();
+        const tag = (url.searchParams.get('tag') || '').trim().slice(0, 16);
         const q = (url.searchParams.get('q') || '').trim().slice(0, 40);
         const offset = (page - 1) * limit;
 
@@ -77,7 +121,7 @@ const api = {
       let pm = path.match(/^\/api\/users\/(\d+)$/);
       if (request.method === 'GET' && pm) {
         const uid = parseInt(pm[1], 10);
-        const pu = await env.DB.prepare('SELECT id, username, role, title, avatar, bio, created_at FROM users WHERE id = ?').bind(uid).first();
+        const pu = await env.DB.prepare('SELECT id, username, nickname, role, title, avatar, bio, created_at FROM users WHERE id = ?').bind(uid).first();
         if (!pu) return json({ error: '用户不存在' }, 404, h);
         const tc = await env.DB.prepare("SELECT COUNT(*) AS c FROM threads WHERE user_id = ? AND status = 'visible'").bind(uid).first();
         const rc = await env.DB.prepare("SELECT COUNT(*) AS c FROM replies WHERE user_id = ? AND status = 'visible'").bind(uid).first();
@@ -121,6 +165,17 @@ const api = {
         delete thread.user_id;
         thread.like_count = (likeCount && likeCount.c) || 0;
         thread.liked = !!liked;
+        const favCount = await env.DB.prepare('SELECT COUNT(*) AS c FROM favorites WHERE thread_id = ?').bind(id).first();
+        let favorited = false;
+        if (request.headers.get('X-Session-Token')) {
+          const fme = await getAuthUser(request, env);
+          if (fme) {
+            const fr = await env.DB.prepare('SELECT 1 AS x FROM favorites WHERE user_id = ? AND thread_id = ?').bind(fme.id, id).first();
+            favorited = !!fr;
+          }
+        }
+        thread.favorite_count = (favCount && favCount.c) || 0;
+        thread.favorited = favorited;
         const imgRows = await env.DB.prepare('SELECT id, reply_id FROM images WHERE thread_id = ? ORDER BY id ASC').bind(id).all();
         const allImgs = (imgRows.results || []).map(function (x) { return { id: x.id, reply_id: x.reply_id, url: '/api/images/' + x.id, thumbUrl: '/api/images/' + x.id + '?thumb=1' }; });
         thread.images = allImgs.filter(function (x) { return !x.reply_id; }).map(function (x) { return { id: x.id, url: x.url, thumbUrl: x.thumbUrl }; });
@@ -169,7 +224,7 @@ const api = {
         const tagList = await getTags(env);
         const reqTag = clean(body.tag);
         const tag = tagList.includes(reqTag) ? reqTag : (tagList.includes('闲聊') ? '闲聊' : (tagList[0] || '闲聊'));
-        const nickname = user.username;
+        const nickname = user.nickname || user.username;
 
         const imgs = parseImages(body.images);
         if (imgs.error) return json({ error: imgs.error }, 400, h);
@@ -208,7 +263,7 @@ const api = {
         const user = await getAuthUser(request, env);
         if (!user) return json({ error: '请先登录再回复' }, 401, h);
         const content = clean(body.content);
-        const nickname = user.username;
+        const nickname = user.nickname || user.username;
         const rimgs = parseImages(body.images);
         if (rimgs.error) return json({ error: rimgs.error }, 400, h);
 
@@ -254,6 +309,24 @@ const api = {
         }
         const c = await env.DB.prepare('SELECT COUNT(*) AS c FROM likes WHERE thread_id = ?').bind(id).first();
         return json({ ok: true, liked: !exist, like_count: (c && c.c) || 0 }, 200, h);
+      }
+
+      // ---------- 收藏 / 取消收藏 ----------
+      m = path.match(/^\/api\/posts\/(\d+)\/favorite$/);
+      if (request.method === 'POST' && m) {
+        const id = parseInt(m[1], 10);
+        const user = await getAuthUser(request, env);
+        if (!user) return json({ error: '请先登录再收藏' }, 401, h);
+        const thread = await env.DB.prepare("SELECT id FROM threads WHERE id = ? AND status = 'visible'").bind(id).first();
+        if (!thread) return json({ error: '帖子不存在或已被删除' }, 404, h);
+        const exist = await env.DB.prepare('SELECT 1 AS x FROM favorites WHERE user_id = ? AND thread_id = ?').bind(user.id, id).first();
+        if (exist) {
+          await env.DB.prepare('DELETE FROM favorites WHERE user_id = ? AND thread_id = ?').bind(user.id, id).run();
+        } else {
+          await env.DB.prepare('INSERT OR IGNORE INTO favorites (user_id, thread_id, created_at) VALUES (?, ?, ?)').bind(user.id, id, now).run();
+        }
+        const c = await env.DB.prepare('SELECT COUNT(*) AS c FROM favorites WHERE thread_id = ?').bind(id).first();
+        return json({ ok: true, favorited: !exist, favorite_count: (c && c.c) || 0 }, 200, h);
       }
 
       // ---------- 作者修改自己帖子的分区 ----------
@@ -343,7 +416,7 @@ const api = {
       // ---------- 账号 ----------
       if (request.method === 'POST' && path === '/api/auth/register') {
         const body = await readJson(request);
-        const username = clean(body.username);
+        const username = clean(body.username).replace(/\s+/g, '');
         const password = String(body.password == null ? '' : body.password);
         if (!(await verifyCaptcha(env, body.captchaId, body.captchaCode))) {
           return json({ error: '图形验证码错误或已过期，请点击图片换一张重试' }, 400, h);
@@ -359,13 +432,13 @@ const api = {
         const userId = res.meta.last_row_id;
         const dev = getDevice(request, iph);
         const token = await createSession(env, userId, dev.id, dev.label);
-        await recordLogin(env, userId, dev, iph, 1, now);
-        return json({ ok: true, token, user: { id: userId, username, role: 'user', title: '', avatar: '', bio: '' } }, 201, h);
+        await recordLogin(env, userId, dev, iph, 1, now, cip);
+        return json({ ok: true, token, user: { id: userId, username, nickname: '', role: 'user', title: '', avatar: '', bio: '' } }, 201, h);
       }
 
       if (request.method === 'POST' && path === '/api/auth/login') {
         const body = await readJson(request);
-        const username = clean(body.username);
+        const username = clean(body.username).replace(/\s+/g, '');
         const password = String(body.password == null ? '' : body.password);
         // 登录不强制人机验证（已有密码 + 连续错 10 次锁 10 分钟）；人机验证只用于注册
         const lockKey = 'ulogin_fail_' + iph + '_' + encodeURIComponent(username).slice(0, 48);
@@ -376,7 +449,7 @@ const api = {
           const mins = Math.max(1, Math.ceil((new Date(rec.until).getTime() - Date.now()) / 60000));
           return json({ error: '密码错误次数过多，请 ' + mins + ' 分钟后再试' }, 429, h);
         }
-        const user = await env.DB.prepare('SELECT id, username, password_hash, password_salt, role, title, avatar, bio, device_lock, created_at FROM users WHERE username = ?').bind(username).first();
+        const user = await env.DB.prepare('SELECT id, username, nickname, password_hash, password_salt, role, title, avatar, bio, device_lock, created_at FROM users WHERE username = ?').bind(username).first();
         let ok = false;
         if (user) {
           const hash = await pbkdf2Hash(password, user.password_salt);
@@ -402,13 +475,13 @@ const api = {
             await env.DB.prepare('INSERT OR IGNORE INTO allowed_devices (user_id, device_id, label, added_at) VALUES (?, ?, ?, ?)')
               .bind(user.id, dev.id, dev.label, now).run();
           } else if (ids.indexOf(dev.id) === -1) {
-            await recordLogin(env, user.id, dev, iph, 0, now);
+            await recordLogin(env, user.id, dev, iph, 0, now, cip);
             return json({ error: '该账号已开启设备锁，当前设备未授权（设备编号 ' + dev.id.slice(0, 8) + '…）。请在已授权的设备上登录，到「个人中心 → 登录设备」或联系管理员授权这台设备。' }, 403, h);
           }
         }
         const token = await createSession(env, user.id, dev.id, dev.label);
-        await recordLogin(env, user.id, dev, iph, 1, now);
-        return json({ ok: true, token, user: { id: user.id, username: user.username, role: user.role || 'user', title: user.title || '', avatar: user.avatar || '', bio: user.bio || '', created_at: user.created_at } }, 200, h);
+        await recordLogin(env, user.id, dev, iph, 1, now, cip);
+        return json({ ok: true, token, user: { id: user.id, username: user.username, nickname: user.nickname || '', role: user.role || 'user', title: user.title || '', avatar: user.avatar || '', bio: user.bio || '', created_at: user.created_at } }, 200, h);
       }
 
       if (request.method === 'POST' && path === '/api/auth/logout') {
@@ -425,7 +498,7 @@ const api = {
         if (!user) return json({ error: '未登录' }, 401, h);
         const tc = await env.DB.prepare('SELECT COUNT(*) AS c FROM threads WHERE user_id = ?').bind(user.id).first();
         const rc = await env.DB.prepare("SELECT COUNT(*) AS c FROM replies WHERE user_id = ? AND status = 'visible'").bind(user.id).first();
-        return json({ user: { id: user.id, username: user.username, role: user.role || 'user', title: user.title || '', avatar: user.avatar || '', bio: user.bio || '', device_lock: user.device_lock ? 1 : 0, created_at: user.created_at }, threadCount: (tc && tc.c) || 0, replyCount: (rc && rc.c) || 0 }, 200, h);
+        return json({ user: { id: user.id, username: user.username, nickname: user.nickname || '', role: user.role || 'user', title: user.title || '', avatar: user.avatar || '', bio: user.bio || '', device_lock: user.device_lock ? 1 : 0, created_at: user.created_at }, threadCount: (tc && tc.c) || 0, replyCount: (rc && rc.c) || 0 }, 200, h);
       }
 
       if (request.method === 'GET' && path === '/api/me/threads') {
@@ -440,7 +513,23 @@ const api = {
         return json({ list: rows.results || [] }, 200, h);
       }
 
-      // ---------- 修改个人资料（头像 + 简介）----------
+      if (request.method === 'GET' && path === '/api/me/favorites') {
+        const user = await getAuthUser(request, env);
+        if (!user) return json({ error: '未登录' }, 401, h);
+        const rows = await env.DB.prepare(
+          `SELECT t.id, t.title, substr(t.content, 1, 120) AS excerpt, t.tag, t.nickname, t.pinned, t.featured, t.created_at,
+                  f.created_at AS fav_at,
+                  (SELECT COUNT(*) FROM replies r WHERE r.thread_id = t.id AND r.status = 'visible') AS reply_count,
+                  (SELECT COUNT(*) FROM likes l WHERE l.thread_id = t.id) AS like_count,
+                  (SELECT COUNT(*) FROM images i WHERE i.thread_id = t.id) AS image_count
+           FROM favorites f JOIN threads t ON t.id = f.thread_id
+           WHERE f.user_id = ? AND t.status = 'visible'
+           ORDER BY f.created_at DESC LIMIT 100`
+        ).bind(user.id).all();
+        return json({ list: rows.results || [] }, 200, h);
+      }
+
+      // ---------- 修改个人资料（头像 + 简介 + 昵称）----------
       if (request.method === 'POST' && path === '/api/me/profile') {
         const user = await getAuthUser(request, env);
         if (!user) return json({ error: '请先登录' }, 401, h);
@@ -458,12 +547,30 @@ const api = {
             avatar = String(body.avatar);
           }
         }
+        // 显示昵称（可选）：留空 = 用用户名；不允许空格；允许和别人重复；不能冒充管理员/无主
+        let nickname = null;
+        if (body.nickname !== undefined) {
+          const nk = String(body.nickname == null ? '' : body.nickname).replace(/\s+/g, '');
+          if (nk) {
+            if (!/^[A-Za-z0-9_\u4e00-\u9fa5]{2,12}$/.test(nk)) return json({ error: '昵称要 2～12 位，只能用中文、字母、数字、下划线，不能带空格' }, 400, h);
+            if (/^(无主|管理员|站长|版主|官方|系统|admin|administrator|system)$/i.test(nk) || /(管理员|站长|版主|无主)/.test(nk)) return json({ error: '这个昵称不能用，换一个吧' }, 400, h);
+            if (containsLink(nk)) return json({ error: '昵称里不能带网址链接' }, 400, h);
+            if (findBanned(nk, env)) return json({ error: '昵称包含不允许的词，请修改后再试' }, 400, h);
+          }
+          nickname = nk;
+        }
         if (avatar !== null) {
           await env.DB.prepare('UPDATE users SET avatar = ?, bio = ? WHERE id = ?').bind(avatar, bio, user.id).run();
         } else {
           await env.DB.prepare('UPDATE users SET bio = ? WHERE id = ?').bind(bio, user.id).run();
         }
-        const nu = await env.DB.prepare('SELECT id, username, role, title, avatar, bio, created_at FROM users WHERE id = ?').bind(user.id).first();
+        if (nickname !== null) {
+          await env.DB.prepare('UPDATE users SET nickname = ? WHERE id = ?').bind(nickname, user.id).run();
+          const dn = nickname || user.username;
+          await env.DB.prepare('UPDATE threads SET nickname = ? WHERE user_id = ?').bind(dn, user.id).run();
+          await env.DB.prepare('UPDATE replies SET nickname = ? WHERE user_id = ?').bind(dn, user.id).run();
+        }
+        const nu = await env.DB.prepare('SELECT id, username, nickname, role, title, avatar, bio, created_at FROM users WHERE id = ?').bind(user.id).first();
         return json({ ok: true, user: nu }, 200, h);
       }
 
@@ -479,10 +586,13 @@ const api = {
         const bin = atob((wantThumb && row.thumb) ? row.thumb : row.data);
         const bytes = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const safeMime = ['image/jpeg', 'image/png', 'image/webp'].includes(row.mime) ? row.mime : 'application/octet-stream';
         return new Response(bytes, {
           status: 200,
           headers: {
-            'Content-Type': row.mime || 'image/jpeg',
+            'Content-Type': safeMime,
+            'X-Content-Type-Options': 'nosniff',
+            'Content-Security-Policy': "default-src 'none'; sandbox",
             'Cache-Control': 'public, max-age=31536000, immutable',
             'Access-Control-Allow-Origin': h['Access-Control-Allow-Origin'] || '*'
           }
@@ -695,33 +805,80 @@ const api = {
       // ----- 账号管理 -----
       if (request.method === 'GET' && path === '/api/admin/users') {
         const rows = await env.DB.prepare(
-          `SELECT u.id, u.username, u.role, u.title, u.bio, u.device_lock, u.created_at,
+          `SELECT u.id, u.username, u.nickname, u.role, u.title, u.bio, u.device_lock, u.created_at,
                   CASE WHEN LENGTH(COALESCE(u.avatar, '')) > 0 THEN 1 ELSE 0 END AS has_avatar, LENGTH(COALESCE(u.avatar, '')) AS avatar_size,
                   (SELECT COUNT(*) FROM threads t WHERE t.user_id = u.id) AS thread_count,
                   (SELECT COUNT(*) FROM replies r WHERE r.user_id = u.id AND r.status = 'visible') AS reply_count,
                   (SELECT COUNT(*) FROM devices d WHERE d.user_id = u.id) AS device_count,
                   (SELECT MAX(d.last_seen) FROM devices d WHERE d.user_id = u.id) AS last_seen,
-                  (SELECT d.label FROM devices d WHERE d.user_id = u.id ORDER BY d.last_seen DESC LIMIT 1) AS last_device
+                  (SELECT d.label FROM devices d WHERE d.user_id = u.id ORDER BY d.last_seen DESC LIMIT 1) AS last_device,
+                  (SELECT d.ip FROM devices d WHERE d.user_id = u.id ORDER BY d.last_seen DESC LIMIT 1) AS last_ip
            FROM users u ORDER BY u.id ASC LIMIT 500`
         ).all();
         return json({ list: rows.results || [] }, 200, h);
       }
 
+      // 强制注销：让该账号在所有设备上立即下线（必须同时提供管理员密钥 ADMIN_TOKEN）
+      let km = path.match(/^\/api\/admin\/user\/(\d+)\/kick$/);
+      if (request.method === 'POST' && km) {
+        const uid = parseInt(km[1], 10);
+        const body = await readJson(request);
+        const adminKey = String(body.adminKey || '');
+        if (!env.ADMIN_TOKEN) return json({ error: '管理员口令未配置' }, 503, h);
+        if (!adminKey || !safeEqual(adminKey, env.ADMIN_TOKEN)) return json({ error: '管理员密钥不对' }, 403, h);
+        const target = await env.DB.prepare('SELECT id, username, role FROM users WHERE id = ?').bind(uid).first();
+        if (!target) return json({ error: '账号不存在' }, 404, h);
+        const me = await getAuthUser(request, env);
+        if (me && me.id === uid) return json({ error: '不能强制注销当前登录的账号，请换一个管理员账号操作' }, 400, h);
+        const res = await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(uid).run();
+        const removed = res && res.meta && res.meta.changes ? res.meta.changes : 0;
+        return json({ ok: true, removed: removed }, 200, h);
+      }
+
+      // 彻底注销账号：永久删除账号及其帖子/回复/图片/投票/点赞/举报/设备/登录记录（必须同时提供管理员密钥 + 输入确认词）
+      let pum = path.match(/^\/api\/admin\/user\/(\d+)\/purge$/);
+      if (request.method === 'POST' && pum) {
+        const uid = parseInt(pum[1], 10);
+        const body = await readJson(request);
+        const adminKey = String(body.adminKey || '');
+        if (!env.ADMIN_TOKEN) return json({ error: '管理员口令未配置' }, 503, h);
+        if (!adminKey || !safeEqual(adminKey, env.ADMIN_TOKEN)) return json({ error: '管理员密钥不对' }, 403, h);
+        if (clean(body.confirm) !== '彻底注销') return json({ error: '需要输入「彻底注销」确认' }, 400, h);
+        const target = await env.DB.prepare('SELECT id, username, role FROM users WHERE id = ?').bind(uid).first();
+        if (!target) return json({ error: '账号不存在' }, 404, h);
+        const me = await getAuthUser(request, env);
+        if (me && me.id === uid) return json({ error: '不能彻底注销当前登录的账号，请换一个管理员账号操作' }, 400, h);
+
+        // 帖子保留：改为隐藏、作者变「无主」；回复保留并匿名
+        const tRes = await env.DB.prepare("UPDATE threads SET status = 'hidden', user_id = NULL, nickname = '无主', pinned = 0, featured = 0 WHERE user_id = ?").bind(uid).run();
+        const rRes = await env.DB.prepare("UPDATE replies SET user_id = NULL, nickname = '无主' WHERE user_id = ?").bind(uid).run();
+        // 账号相关记录彻底清除
+        await env.DB.prepare('DELETE FROM favorites WHERE user_id = ?').bind(uid).run();
+        await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(uid).run();
+        await env.DB.prepare('DELETE FROM devices WHERE user_id = ?').bind(uid).run();
+        await env.DB.prepare('DELETE FROM login_logs WHERE user_id = ?').bind(uid).run();
+        await env.DB.prepare('DELETE FROM allowed_devices WHERE user_id = ?').bind(uid).run();
+        await env.DB.prepare('DELETE FROM users WHERE id = ?').bind(uid).run();
+        const hiddenCount = tRes && tRes.meta && tRes.meta.changes ? tRes.meta.changes : 0;
+        const anonCount = rRes && rRes.meta && rRes.meta.changes ? rRes.meta.changes : 0;
+        return json({ ok: true, threads: hiddenCount, replies: anonCount }, 200, h);
+      }
+
       let udm = path.match(/^\/api\/admin\/user\/(\d+)\/detail$/);
       if (request.method === 'GET' && udm) {
         const uid = parseInt(udm[1], 10);
-        const uu = await env.DB.prepare('SELECT id, username, role, title, avatar, bio, device_lock, created_at FROM users WHERE id = ?').bind(uid).first();
+        const uu = await env.DB.prepare('SELECT id, username, nickname, role, title, avatar, bio, device_lock, created_at FROM users WHERE id = ?').bind(uid).first();
         if (!uu) return json({ error: '账号不存在' }, 404, h);
         const al = await env.DB.prepare('SELECT device_id, label, added_at FROM allowed_devices WHERE user_id = ? ORDER BY added_at ASC').bind(uid).all();
         const allowedIds = {};
         (al.results || []).forEach(function (a) { allowedIds[a.device_id] = 1; });
-        const dv = await env.DB.prepare('SELECT device_id, label, user_agent, first_seen, last_seen, login_count FROM devices WHERE user_id = ? ORDER BY last_seen DESC LIMIT 30').bind(uid).all();
+        const dv = await env.DB.prepare('SELECT device_id, label, user_agent, ip, first_seen, last_seen, login_count FROM devices WHERE user_id = ? ORDER BY last_seen DESC LIMIT 30').bind(uid).all();
         const devs = (dv.results || []).map(function (d) { return Object.assign({ allowed: !!allowedIds[d.device_id] }, d); });
         const at = await env.DB.prepare(
-          'SELECT device_id, MAX(device_label) AS label, MAX(created_at) AS last_at, COUNT(*) AS logins FROM login_logs WHERE user_id = ? AND success = 0 GROUP BY device_id ORDER BY last_at DESC LIMIT 20'
+          'SELECT device_id, MAX(device_label) AS label, MAX(ip) AS ip, MAX(created_at) AS last_at, COUNT(*) AS logins FROM login_logs WHERE user_id = ? AND success = 0 GROUP BY device_id ORDER BY last_at DESC LIMIT 20'
         ).bind(uid).all();
-        const attempts = (at.results || []).map(function (a) { return { device_id: a.device_id, label: a.label || '未知设备', last_at: a.last_at, logins: a.logins || 0, allowed: !!allowedIds[a.device_id] }; });
-        const lg = await env.DB.prepare('SELECT device_id, device_label, user_agent, success, created_at FROM login_logs WHERE user_id = ? ORDER BY id DESC LIMIT 30').bind(uid).all();
+        const attempts = (at.results || []).map(function (a) { return { device_id: a.device_id, label: a.label || '未知设备', ip: a.ip || '', last_at: a.last_at, logins: a.logins || 0, allowed: !!allowedIds[a.device_id] }; });
+        const lg = await env.DB.prepare('SELECT device_id, device_label, user_agent, ip, success, created_at FROM login_logs WHERE user_id = ? ORDER BY id DESC LIMIT 30').bind(uid).all();
         return json({ user: uu, allowed: al.results || [], devices: devs, attempts: attempts, logs: lg.results || [] }, 200, h);
       }
 
@@ -884,7 +1041,7 @@ const api = {
         }
         const res = await env.DB.prepare(
           "INSERT INTO threads (title, content, tag, nickname, ip_hash, status, created_at, user_id) VALUES (?, ?, '投票', ?, ?, 'visible', ?, ?)"
-        ).bind(title, desc || '点击选项投票，欢迎在评论区讨论～', me.username, iph, now, me.id).run();
+        ).bind(title, desc || '点击选项投票，欢迎在评论区讨论～', me.nickname || me.username, iph, now, me.id).run();
         const tid = res.meta.last_row_id;
         const pres = await env.DB.prepare('INSERT INTO polls (thread_id, question, ends_at, created_at) VALUES (?, ?, ?, ?)').bind(tid, title, endsAt, now).run();
         const pid = pres.meta.last_row_id;
@@ -964,7 +1121,9 @@ function json(data, status, headers) {
 
 async function readJson(request) {
   try {
-    const data = await request.json();
+    const text = await request.text();
+    if (text.length > 9500000) return {};
+    const data = JSON.parse(text);
     return data && typeof data === 'object' ? data : {};
   } catch (e) {
     return {};
@@ -1009,14 +1168,27 @@ function parseImages(arr) {
     const m = full.match(re);
     if (!m) return { error: '有图片格式不支持（只支持 jpg / png / webp）', list: [] };
     if (m[2].length > 720000) return { error: '有图片太大了（单张处理后不能超过约 500KB）', list: [] };
+    if (!imgMagicOk(m[2], 'image/' + m[1])) return { error: '图片内容格式不对（文件已损坏或不是真正的图片）', list: [] };
     let tb64 = '';
     if (thumb) {
       const tm = thumb.match(re);
-      if (tm && tm[2].length <= 120000) tb64 = tm[2];
+      if (tm && tm[2].length <= 120000 && imgMagicOk(tm[2], 'image/' + tm[1])) tb64 = tm[2];
     }
     list.push({ mime: 'image/' + m[1], b64: m[2], thumb: tb64 });
   }
   return { list: list };
+}
+
+// 按文件头魔数校验图片真实格式（防止把任意内容伪装成 data:image/png）
+function imgMagicOk(b64, mime) {
+  let bin = '';
+  try { bin = atob(String(b64).slice(0, 24)); } catch (e) { return false; }
+  const b = [];
+  for (let i = 0; i < bin.length; i++) b.push(bin.charCodeAt(i));
+  if (mime === 'image/jpeg') return b[0] === 0xFF && b[1] === 0xD8 && b[2] === 0xFF;
+  if (mime === 'image/png') return b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47 && b[4] === 0x0D && b[5] === 0x0A && b[6] === 0x1A && b[7] === 0x0A;
+  if (mime === 'image/webp') return b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50;
+  return false;
 }
 
 function findBanned(text, env) {
@@ -1037,6 +1209,15 @@ async function ipHash(request) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ip + '|wanfeng'));
   const bytes = Array.from(new Uint8Array(buf)).slice(0, 8);
   return bytes.map(function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+}
+
+// 真实 IP（仅管理后台登录设备/登录记录里展示，仅管理员可见）
+function clientIp(request) {
+  let ip = '';
+  try { ip = request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || ''; } catch (e) {}
+  ip = String(ip || '').split(',')[0].trim().replace(/^::ffff:/, '');
+  if (!/^[0-9a-fA-F:.]{2,45}$/.test(ip)) ip = '';
+  return ip.slice(0, 45);
 }
 
 function defaultNickname(iph) {
@@ -1166,7 +1347,7 @@ async function getAuthUser(request, env) {
   const th = await sha256Hex(token);
   const now = new Date().toISOString();
   const row = await env.DB.prepare(
-    'SELECT u.id, u.username, u.role, u.title, u.avatar, u.bio, u.device_lock, u.created_at, s.device_id AS session_device FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?'
+    'SELECT u.id, u.username, u.nickname, u.role, u.title, u.avatar, u.bio, u.device_lock, u.created_at, s.device_id AS session_device FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?'
   ).bind(th, now).first();
   if (!row) return null;
   // 设备锁：每个账号单独控制（开启后只允许在已授权设备上使用）
@@ -1192,19 +1373,20 @@ function getDevice(request, iph) {
   return { id: id, label: label, ua: ua };
 }
 
-async function recordLogin(env, userId, dev, iph, success, now) {
+async function recordLogin(env, userId, dev, iph, success, now, ip) {
+  const cip = String(ip || '').slice(0, 45);
   try {
     await env.DB.prepare(
-      'INSERT INTO login_logs (user_id, device_id, device_label, user_agent, ip_hash, success, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-    ).bind(userId, dev.id, dev.label, dev.ua, iph, success ? 1 : 0, now).run();
+      'INSERT INTO login_logs (user_id, device_id, device_label, user_agent, ip_hash, ip, success, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    ).bind(userId, dev.id, dev.label, dev.ua, iph, cip, success ? 1 : 0, now).run();
     if (success) {
       await env.DB.prepare(
-        `INSERT INTO devices (user_id, device_id, label, user_agent, ip_hash, first_seen, last_seen, login_count)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+        `INSERT INTO devices (user_id, device_id, label, user_agent, ip_hash, ip, first_seen, last_seen, login_count)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
          ON CONFLICT(user_id, device_id) DO UPDATE SET
            label = excluded.label, user_agent = excluded.user_agent,
-           last_seen = excluded.last_seen, login_count = login_count + 1, ip_hash = excluded.ip_hash`
-      ).bind(userId, dev.id, dev.label, dev.ua, iph, now, now).run();
+           last_seen = excluded.last_seen, login_count = login_count + 1, ip_hash = excluded.ip_hash, ip = excluded.ip`
+      ).bind(userId, dev.id, dev.label, dev.ua, iph, cip, now, now).run();
     }
   } catch (e) { /* 设备记录失败不影响登录 */ }
 }
@@ -1217,6 +1399,16 @@ async function createSession(env, userId, deviceId, deviceLabel) {
   await env.DB.prepare('INSERT INTO sessions (token_hash, user_id, device_id, device_label, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)')
     .bind(th, userId, deviceId || '', deviceLabel || '', now.toISOString(), exp.toISOString()).run();
   return token;
+}
+
+// 恒定时间字符串比较（避免逐字符比较泄漏时序）
+function safeEqual(a, b) {
+  a = String(a == null ? '' : a);
+  b = String(b == null ? '' : b);
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
 }
 
 // 管理员口令验证：同一 IP 连续错 5 次，暂停 10 分钟
@@ -1237,7 +1429,7 @@ async function checkAdmin(request, env, iph) {
     return { status: 429, error: '口令错误次数过多，已暂停登录，请 ' + mins + ' 分钟后再试' };
   }
 
-  if (token === env.ADMIN_TOKEN) {
+  if (token && safeEqual(token, env.ADMIN_TOKEN)) {
     if (row) await env.DB.prepare('DELETE FROM settings WHERE key = ?').bind(key).run();
     return null;
   }
@@ -1271,12 +1463,92 @@ function banMessage(ban) {
   return msg;
 }
 
-// ===== Pages Functions 入口：/api/* 走后端，其余交给静态资源 =====
+// ===== Pages Functions 入口：/api/* 走后端，SEO 路由与预渲染，其余交给静态资源 =====
+function escHtml(s) {
+  return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+async function seoPage(request, env) {
+  const url = new URL(request.url);
+  const path = url.pathname;
+  const origin = url.origin;
+  if (path === '/' || path === '/index.html') {
+    if (url.search) return env.ASSETS.fetch(request);
+    let rows = [];
+    try {
+      const r = await env.DB.prepare(
+        "SELECT t.id, t.title, substr(t.content, 1, 140) AS excerpt, t.tag, t.nickname, t.pinned, t.featured, t.created_at, t.bg_color, " +
+        "(SELECT COUNT(*) FROM replies rp WHERE rp.thread_id = t.id AND rp.status = 'visible') AS reply_count, " +
+        "(SELECT COUNT(*) FROM likes l WHERE l.thread_id = t.id) AS like_count " +
+        "FROM threads t WHERE t.status = 'visible' ORDER BY t.pinned DESC, t.id DESC LIMIT 20"
+      ).all();
+      rows = r.results || [];
+    } catch (e) {}
+    const res = await env.ASSETS.fetch(new Request(origin + '/index.html', { method: 'GET', headers: request.headers }));
+    if (!rows.length || !res.ok) return env.ASSETS.fetch(request);
+    let cards = '';
+    for (const t of rows) {
+      const bg = (t.bg_color && /^#[0-9a-fA-F]{6}$/.test(t.bg_color)) ? ' style="background:' + t.bg_color + ';border-color:' + t.bg_color + '"' : '';
+      cards += '<a class="thread-card" href="thread.html?id=' + t.id + '"' + bg + '>'
+        + '<h2 class="title">' + (t.pinned ? '<span class="badge-pin">置顶</span>' : '') + (t.featured ? '<span class="badge-feature">精华</span>' : '') + escHtml(t.title) + '</h2>'
+        + '<div class="excerpt">' + escHtml(t.excerpt) + '</div>'
+        + '<div class="meta"><span class="tag-pill">' + escHtml(t.tag) + '</span><span>' + escHtml(t.nickname || '无主') + '</span><span>' + escHtml(String(t.created_at || '').slice(0, 10)) + '</span><span class="likes">👍 ' + (t.like_count || 0) + '</span><span class="replies">💬 ' + (t.reply_count || 0) + '</span></div></a>';
+    }
+    return new HTMLRewriter().on('#list', {
+      element(el) { el.setInnerContent(cards, { html: true }); }
+    }).transform(res);
+  }
+  if (path === '/thread.html') {
+    const id = parseInt(url.searchParams.get('id') || '0', 10);
+    if (!id) return env.ASSETS.fetch(request);
+    let t = null, replies = [];
+    try {
+      t = await env.DB.prepare("SELECT id, title, content, tag, nickname, created_at, bg_color, pinned, featured FROM threads WHERE id = ? AND status = 'visible'").bind(id).first();
+      if (t) {
+        const rr = await env.DB.prepare("SELECT content, nickname, created_at FROM replies WHERE thread_id = ? AND status = 'visible' ORDER BY id ASC LIMIT 20").bind(id).all();
+        replies = rr.results || [];
+      }
+    } catch (e) {}
+    if (!t) return env.ASSETS.fetch(request);
+    const res = await env.ASSETS.fetch(new Request(origin + '/thread.html', { method: 'GET' }));
+    if (!res.ok) return env.ASSETS.fetch(request);
+    const pageTitle = t.title + ' · 晚风入五中';
+    const desc = String(t.content || '').replace(/\s+/g, ' ').slice(0, 120);
+    const canon = origin + '/thread.html?id=' + t.id;
+    const headExtra = '<meta name="description" content="' + escHtml(desc) + '">'
+      + '<link rel="canonical" href="' + canon + '">'
+      + '<meta property="og:type" content="article">'
+      + '<meta property="og:site_name" content="晚风入五中">'
+      + '<meta property="og:title" content="' + escHtml(t.title) + '">'
+      + '<meta property="og:description" content="' + escHtml(desc) + '">'
+      + '<meta property="og:url" content="' + canon + '">'
+      + '<script type="application/ld+json">' + JSON.stringify({ '@context': 'https://schema.org', '@type': 'DiscussionForumPosting', headline: t.title, text: String(t.content || '').slice(0, 500), datePublished: t.created_at, url: canon, author: { '@type': 'Person', name: t.nickname || '无主' } }).replace(/</g, '\\u003c') + '</script>';
+    const bgStyle = (t.bg_color && /^#[0-9a-fA-F]{6}$/.test(t.bg_color)) ? ' style="background:' + t.bg_color + ';border-color:' + t.bg_color + '"' : '';
+    const repliesHtml = replies.map(function (r) {
+      return '<div class="reply"><div class="r-text">' + escHtml(r.content) + '</div><div class="r-meta">' + escHtml(r.nickname || '无主') + ' · ' + escHtml(String(r.created_at || '').slice(0, 10)) + '</div></div>';
+    }).join('');
+    const article = '<article class="post"' + bgStyle + '><div class="meta"><span class="tag-pill">' + escHtml(t.tag) + '</span><span>楼主：' + escHtml(t.nickname || '无主') + '</span><span>' + escHtml(String(t.created_at || '').slice(0, 10)) + '</span></div><h2>' + (t.pinned ? '<span class="badge-pin">置顶</span>' : '') + (t.featured ? '<span class="badge-feature">精华</span>' : '') + escHtml(t.title) + '</h2><div class="body">' + escHtml(t.content) + '</div></article><div class="reply-head"><h3>全部回复（' + replies.length + '）</h3></div><div class="replies">' + repliesHtml + '</div>';
+    return new HTMLRewriter()
+      .on('title', { element(el) { el.setInnerContent(pageTitle); } })
+      .on('head', { element(el) { el.append(headExtra, { html: true }); } })
+      .on('#content', { element(el) { el.setInnerContent(article, { html: true }); } })
+      .transform(res);
+  }
+  return env.ASSETS.fetch(request);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
+    const path = url.pathname;
+    if (path === '/api' || path.startsWith('/api/')) {
       return api.fetch(request, env);
+    }
+    if (path === '/robots.txt' || path === '/sitemap.xml' || path === '/rss.xml') {
+      return api.fetch(request, env);
+    }
+    if (request.method === 'GET' && (path === '/' || path === '/index.html' || path === '/thread.html')) {
+      try { return await seoPage(request, env); } catch (e) {}
     }
     return env.ASSETS.fetch(request);
   }

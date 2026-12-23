@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>帖子 · 晚风入五中</title>
   <link rel="stylesheet" href="style.css">
+  <script>try{if(localStorage.getItem('wf_theme')==='dark')document.documentElement.setAttribute('data-theme','dark');}catch(e){}</script>
 </head>
 <body>
   <div class="topbar">
@@ -130,7 +131,10 @@
             '<div id="pollBox" class="poll-box" hidden></div>' +
             '<div class="actions">' +
               ((currentUser && t.author_id === currentUser.id && t.tag !== '投票') ? '<button class="link-btn" id="editTagBtn">修改分区</button>' : '') +
+              '<button class="btn small fav-btn' + (t.favorited ? ' faved' : '') + '" id="favBtn" title="' + (t.favorited ? '点击取消收藏' : '收藏帖子') + '">' + (t.favorited ? '★ 已收藏 ' : '☆ 收藏 ') + '<span id="favCount">' + (t.favorite_count || 0) + '</span></button>' +
               '<button class="btn small like-btn' + (t.liked ? ' liked' : '') + '" id="likeBtn">' + (t.liked ? '❤️ 已赞 ' : '👍 赞 ') + '<span id="likeCount">' + (t.like_count || 0) + '</span></button>' +
+              '<button class="link-btn" id="shareLink">🔗 复制链接</button>' +
+              '<button class="link-btn" id="shareText">📋 复制文字</button>' +
               '<button class="link-btn" id="reportThread">举报</button>' +
             '</div>' +
           '</article>' +
@@ -141,7 +145,7 @@
           '<div class="reply-form">' +
             '<h4>✍️ 写回复</h4>' +
             '<div class="quote-chip" id="quoteChip" hidden>正在回复 <b id="quoteWho"></b> <button class="link-btn" id="quoteCancel">取消</button></div>' +
-            '<div class="who-line" id="rWho">' + (currentUser ? '👤 以 <b>' + WF.esc(currentUser.username) + '</b> 的身份回复' : '<a class="blue-link" href="' + loginUrl + '">登录后回复</a>') + '</div>' +
+            '<div class="who-line" id="rWho">' + (currentUser ? '👤 以 <b>' + WF.esc(currentUser.nickname || currentUser.username) + '</b> 的身份回复' : '<a class="blue-link" href="' + loginUrl + '">登录后回复</a>') + '</div>' +
             '<label for="rContent">回复内容</label>' +
             '<textarea id="rContent" rows="3" maxlength="500" placeholder="友善一点，楼下的同学也在看～"></textarea>' +
             '<div class="img-picker" style="margin-top:10px"><label class="img-add-btn" for="rImages">＋ 添加图片</label><input type="file" id="rImages" accept="image/*" multiple hidden><span class="counter" id="rImgCount">0 / 9</span></div>' +
@@ -275,6 +279,46 @@
             btn.classList.toggle('liked', !!res.liked);
             btn.innerHTML = (res.liked ? '❤️ 已赞 ' : '👍 赞 ') + '<span id="likeCount">' + res.like_count + '</span>';
           } catch (e) { alert(e.message); }
+        });
+
+        // 收藏 / 取消收藏
+        var favBtn = document.getElementById('favBtn');
+        if (favBtn) {
+          favBtn.addEventListener('click', async function () {
+            if (!currentUser) { alert('请先登录再收藏'); location.href = loginUrl; return; }
+            try {
+              var res = await WF.api('/api/posts/' + id + '/favorite', { method: 'POST' });
+              var b = document.getElementById('favBtn');
+              b.classList.toggle('faved', !!res.favorited);
+              b.title = res.favorited ? '点击取消收藏' : '收藏帖子';
+              b.innerHTML = (res.favorited ? '★ 已收藏 ' : '☆ 收藏 ') + '<span id="favCount">' + res.favorite_count + '</span>';
+            } catch (e) { alert(e.message); if (e.status === 401) location.href = loginUrl; }
+          });
+        }
+
+        // 分享：复制链接 / 复制文字
+        function copyText(text, okMsg) {
+          function fallback() {
+            var ta = document.createElement('textarea');
+            ta.value = text; ta.style.position = 'fixed'; ta.style.top = '-999px'; ta.style.opacity = '0';
+            document.body.appendChild(ta); ta.focus(); ta.select();
+            var ok = false;
+            try { ok = document.execCommand('copy'); } catch (err) {}
+            document.body.removeChild(ta);
+            alert(ok ? okMsg : ('复制失败，请手动复制：\n' + text));
+          }
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(function () { alert(okMsg); }, fallback);
+          } else fallback();
+        }
+        var shareUrl = location.href.split('#')[0];
+        document.getElementById('shareLink').addEventListener('click', function () {
+          copyText(shareUrl, '链接已复制，快去分享给同学吧～');
+        });
+        document.getElementById('shareText').addEventListener('click', function () {
+          var excerpt = String(t.content || '').replace(/\s+/g, ' ').slice(0, 80);
+          var text = '【' + t.title + '】\n' + (excerpt ? excerpt + (String(t.content || '').length > 80 ? '…' : '') + '\n' : '') + shareUrl;
+          copyText(text, '帖子文字和链接已复制～');
         });
 
         document.getElementById('reportThread').addEventListener('click', function () { report('thread', t.id); });

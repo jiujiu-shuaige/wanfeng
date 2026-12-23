@@ -1,6 +1,7 @@
-/* 晚风入五中 · 网页小黑桌宠（精简网页版，真·小黑素材）
-   保留：坐着眨眼 / 点一下喵喵叫 / 偶尔东张西望 / 拖着走（被拎起来）/ 久了睡觉 / 收起再叫出来
-   素材已转为 WebP，全部在 pet/ 目录，总计约 200KB，按需只加载一次。 */
+/* 晚风入五中 · 网页小黑桌宠（真·小黑素材）
+   互动：坐着眨眼 / 点身体喵喵叫 / 点头会被敲（bonk）/ 双击摸头开心（smile）/ 偶尔东张西望 /
+        拖着走（被拎起来）/ 久了睡觉 / 收起再叫出来；手机端也显示（缩小并浮在底部导航上方）。
+   素材为 WebP，全部在 pet/ 目录，总计约 380KB，按需只加载一次。 */
 (function () {
   if (window.__wfPetLoaded) return;
   window.__wfPetLoaded = true;
@@ -29,7 +30,14 @@
     + '#wfPet:hover .wf-close{opacity:1}'
     + '#wfPetPaw{position:fixed;right:14px;bottom:12px;z-index:45;width:42px;height:42px;border-radius:50%;border:1.5px solid #ffe0b8;background:#fff;font-size:20px;line-height:38px;text-align:center;cursor:pointer;box-shadow:0 4px 12px rgba(31,42,68,.16);display:none;padding:0}'
     + '#wfPetPaw.show{display:block}'
-    + '@media (max-width:700px){#wfPet,#wfPetPaw{display:none!important}}'
+    + '@media (hover:none){#wfPet .wf-close{opacity:.92}}'
+    + '@media (max-width:700px){'
+    + '  #wfPet{width:106px;height:99px;right:8px;bottom:calc(64px + env(safe-area-inset-bottom, 0px));filter:drop-shadow(0 4px 6px rgba(31,42,68,.14))}'
+    + '  #wfPet .wf-bubble{bottom:calc(100% - 10px);font-size:11px;padding:6px 9px}'
+    + '  #wfPet .wf-zzz{right:2px;top:10px;font-size:11px}'
+    + '  #wfPet .wf-close{right:-4px;top:4px;width:20px;height:20px;font-size:13px;line-height:16px;opacity:.92}'
+    + '  #wfPetPaw{width:38px;height:38px;font-size:18px;line-height:34px;right:10px;bottom:calc(64px + env(safe-area-inset-bottom, 0px))}'
+    + '}'
     + '@media (prefers-reduced-motion:reduce){#wfPet *{animation:none!important}}';
 
   var style = document.createElement('style');
@@ -65,9 +73,14 @@
     sleep: { w: 384, h: 208, ax: 212.5, ay: 203 },
     held: { w: 287, h: 309, ax: 133.5, ay: 304 },
     meow: { fw: 255, fh: 318, cols: 9, n: 9, ms: [100, 100, 100, 100, 100, 100, 100, 100, 100], ax: 127.5, ay: 312 },
-    wind: { fw: 320, fh: 320, cols: 4, n: 4, ms: [150, 130, 180, 180], ax: 150, ay: 312 }
+    wind: { fw: 320, fh: 320, cols: 4, n: 4, ms: [150, 130, 180, 180], ax: 150, ay: 312 },
+    smile: { fw: 428, fh: 305, cols: 9, n: 9, ms: [120, 120, 120, 120, 120, 120, 120, 120, 120], ax: 212.5, ay: 300 },
+    bonk: { fw: 380, fh: 360, cols: 8, n: 15, ms: [36, 34, 40, 135, 40, 48, 52, 50, 42, 42, 65, 42, 42, 40, 36], ax: 190, ay: 344 },
+    tail: { fw: 520, fh: 360, cols: 7, n: 24, ms: [38, 44, 44, 56, 44, 48, 86, 46, 105, 42, 130, 62, 52, 92, 46, 40, 78, 48, 44, 44, 34, 44, 34, 38], ax: 190, ay: 344, s: 0.36, dx: -9, dy: 0 },
+    yawn: { fw: 240, fh: 260, cols: 10, n: 30, ms: [200, 200, 265, 130, 130, 130, 130, 130, 130, 130, 130, 130, 215, 130, 130, 130, 195, 240, 195, 130, 130, 195, 185, 130, 130, 130, 130, 130, 130, 315], ax: 122, ay: 236.5, s: 0.75, dx: 0, dy: -5 }
   };
   var IMG = {};
+  var NAMES = ['sit', 'lid', 'sleep', 'held', 'meow', 'wind', 'smile', 'bonk', 'tail', 'yawn'];
 
   function loadImg(name) {
     return new Promise(function (res) {
@@ -89,13 +102,13 @@
   fit();
   window.addEventListener('resize', fit);
 
-  function drawAt(img, meta, sx, sy, sw, sh, ax, ay) {
+  function drawAt(img, sx, sy, sw, sh, ax, ay, s, dx, dy) {
     if (!img) return;
-    ctx.drawImage(img, sx, sy, sw, sh, CX - ax * S, CY - ay * S, sw * S, sh * S);
+    ctx.drawImage(img, sx, sy, sw, sh, CX - ax * s + dx, CY - ay * s + dy, sw * s, sh * s);
   }
   function drawStill(name) {
     var m = A[name];
-    drawAt(IMG[name], m, 0, 0, m.w, m.h, m.ax, m.ay);
+    drawAt(IMG[name], 0, 0, m.w, m.h, m.ax, m.ay, m.s || S, m.dx || 0, m.dy || 0);
   }
   function drawSheet(name, start, now) {
     var m = A[name];
@@ -105,7 +118,7 @@
       if (t < acc) { idx = i; break; }
     }
     var col = idx % m.cols, row = Math.floor(idx / m.cols);
-    drawAt(IMG[name], m, col * m.fw, row * m.fh, m.fw, m.fh, m.ax, m.ay);
+    drawAt(IMG[name], col * m.fw, row * m.fh, m.fw, m.fh, m.ax, m.ay, m.s || S, m.dx || 0, m.dy || 0);
     return t >= acc;
   }
 
@@ -116,9 +129,13 @@
   var fidgetAt = Date.now() + 7000 + Math.random() * 6000;
   var nextBlink = Date.now() + 2500 + Math.random() * 3000;
   var blinkUntil = 0;
+  var nextYawnAt = Date.now() + 22000 + Math.random() * 12000;
 
   var lines = ['喵～', '摸摸头好舒服', '呼噜呼噜…', '小黑陪你逛论坛', '晚风入五中 🍊', '今天也要开心呀', '喵呜！', '别熬夜哦'];
+  var headLines = ['别敲头啦～', '哎哟！', '敲笨了怎么办', '喵！干嘛敲我'];
+  var tailLines = ['尾巴不能戳！', '别戳尾巴啦～', '喵！尾巴会甩人的']; 
   var lineIdx = 0, clickBurst = 0, bubbleTimer = 0, heartTimer = 0;
+  var lastClickAt = 0, lastClickX = 0, lastClickY = 0;
 
   function say(text, ms) {
     bubbleEl.textContent = text;
@@ -143,29 +160,69 @@
     lastInteract = Date.now();
     nextBlink = Date.now() + 2000 + Math.random() * 2000;
     fidgetAt = Date.now() + 7000 + Math.random() * 6000;
+    nextYawnAt = Date.now() + 25000 + Math.random() * 15000;
   }
-  function startMeow(bubbleText) {
-    state = 'meow';
+  function startAction(name, bubbleText, bubbleMs) {
+    state = name;
     animStart = Date.now();
     lastInteract = Date.now();
     pet.classList.remove('sleeping');
-    popHeart();
-    if (bubbleText) say(bubbleText, 1700);
+    if (bubbleText) say(bubbleText, bubbleMs || 1700);
   }
-  function interact() {
-    lastInteract = Date.now();
-    if (state === 'sleep') { wake(); startMeow('唔…醒啦'); return; }
+  function startMeow(bubbleText, bubbleMs) {
+    popHeart();
+    startAction('meow', bubbleText, bubbleMs);
+  }
+
+  function interact(e) {
+    var now = Date.now();
+    var rect = canvas.getBoundingClientRect();
+    var px = e && e.clientX !== undefined ? e.clientX : 0;
+    var py = e && e.clientY !== undefined ? e.clientY : 0;
+    var relY = rect.height ? (py - rect.top) / rect.height : 0.8;
+    var relX = rect.width ? (px - rect.left) / rect.width : 0.5;
+
+    // 双击 = 摸头（开心眯眼摇尾巴）
+    var isDouble = (now - lastClickAt < 360) && Math.abs(px - lastClickX) < 34 && Math.abs(py - lastClickY) < 40;
+    if (isDouble) {
+      lastClickAt = 0;
+      lastInteract = now;
+      pet.classList.remove('sleeping');
+      popHeart();
+      startAction('smile', '好舒服～', 1800);
+      return;
+    }
+    lastClickAt = now; lastClickX = px; lastClickY = py;
+
+    if (state === 'sleep') {
+      wake();
+      popHeart();
+      startAction('meow', '唔…醒啦', 1700);
+      return;
+    }
     if (state !== 'sit') return;
+
+    // 点右下角尾巴：戳尾巴
+    if (relX > 0.62 && relY > 0.55) {
+      nextYawnAt = now + 20000 + Math.random() * 15000;
+      startAction('tail', tailLines[Math.floor(Math.random() * tailLines.length)], 1300);
+      return;
+    }
+    // 点头部：被敲（bonk）
+    if (relY < 0.46) {
+      nextYawnAt = now + 20000 + Math.random() * 15000;
+      startAction('bonk', headLines[Math.floor(Math.random() * headLines.length)], 1300);
+      return;
+    }
+
     clickBurst++;
+    lastInteract = now;
     if (clickBurst >= 5) {
       clickBurst = 0;
-      startMeow('呼噜呼噜呼噜…');
-      bubbleTimer && clearTimeout(bubbleTimer);
-      setTimeout(function () { bubbleEl.classList.add('show'); }, 10);
-      bubbleTimer = setTimeout(function () { bubbleEl.classList.remove('show'); }, 2300);
+      startMeow('呼噜呼噜呼噜…', 2400);
     } else {
       lineIdx = (lineIdx + 1 + Math.floor(Math.random() * (lines.length - 1))) % lines.length;
-      startMeow(lines[lineIdx]);
+      startMeow(lines[lineIdx], 1700);
     }
   }
 
@@ -183,18 +240,11 @@
     if (pet.classList.contains('wf-hidden') || !IMG.sit) return;
     ctx.clearRect(0, 0, W, H);
 
-    if (state === 'meow') {
-      if (drawSheet('meow', animStart, now)) {
+    if (state === 'meow' || state === 'wind' || state === 'smile' || state === 'bonk' || state === 'tail' || state === 'yawn') {
+      if (drawSheet(state, animStart, now)) {
         state = 'sit';
         fidgetAt = now + 8000 + Math.random() * 8000;
         nextBlink = now + 2500 + Math.random() * 2500;
-      }
-      return;
-    }
-    if (state === 'wind') {
-      if (drawSheet('wind', animStart, now)) {
-        state = 'sit';
-        nextBlink = now + 2200 + Math.random() * 2500;
       }
       return;
     }
@@ -214,10 +264,19 @@
       drawStill('sleep');
       return;
     }
+    if (now >= nextYawnAt && now - lastInteract > 14000) {
+      state = 'yawn';
+      animStart = now;
+      nextYawnAt = now + 28000 + Math.random() * 20000;
+      say('哈啊～', 1300);
+      drawSheet('yawn', animStart, now);
+      return;
+    }
     if (now >= fidgetAt) {
       state = 'wind';
       animStart = now;
       fidgetAt = now + 10000 + Math.random() * 9000;
+      nextYawnAt = now + 18000 + Math.random() * 12000;
       drawSheet('wind', animStart, now);
       return;
     }
@@ -250,15 +309,15 @@
   var drag = null;
   canvas.addEventListener('pointerdown', function (e) {
     if (e.button !== undefined && e.button !== 0) return;
-    drag = { id: e.pointerId, startX: e.clientX, origLeft: pet.getBoundingClientRect().left, moved: false };
+    drag = { id: e.pointerId, startX: e.clientX, startY: e.clientY, origLeft: pet.getBoundingClientRect().left, moved: false };
     try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
   });
   canvas.addEventListener('pointermove', function (e) {
     if (!drag || e.pointerId !== drag.id) return;
     var dx = e.clientX - drag.startX;
-    if (!drag.moved && Math.abs(dx) > 5) {
+    var dy = e.clientY - drag.startY;
+    if (!drag.moved && (Math.abs(dx) > 6 || Math.abs(dy) > 6)) {
       drag.moved = true;
-      if (state === 'meow' || state === 'wind' || state === 'sleep') state = 'sit';
       pet.classList.remove('sleeping');
       state = 'held';
       pet.classList.add('dragging');
@@ -273,9 +332,10 @@
       pet.classList.remove('dragging');
       state = 'sit';
       lastInteract = Date.now();
+      fidgetAt = Date.now() + 8000 + Math.random() * 8000;
       try { localStorage.setItem(LS_X, String(parseInt(pet.style.left, 10))); } catch (err) {}
     } else {
-      interact();
+      interact(e);
     }
   }
   canvas.addEventListener('pointerup', endDrag);
@@ -304,8 +364,8 @@
   });
 
   // 加载素材后启动
-  Promise.all([loadImg('sit'), loadImg('lid'), loadImg('sleep'), loadImg('held'), loadImg('meow'), loadImg('wind')]).then(function (arr) {
-    IMG.sit = arr[0]; IMG.lid = arr[1]; IMG.sleep = arr[2]; IMG.held = arr[3]; IMG.meow = arr[4]; IMG.wind = arr[5];
+  Promise.all(NAMES.map(loadImg)).then(function (arr) {
+    NAMES.forEach(function (n, i) { IMG[n] = arr[i]; });
     if (!IMG.sit) return;
     requestAnimationFrame(frame);
     if (!pet.classList.contains('wf-hidden')) {

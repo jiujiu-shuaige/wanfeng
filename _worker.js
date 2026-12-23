@@ -1517,7 +1517,7 @@ async function seoPage(request, env) {
       }
     } catch (e) {}
     if (!t) return env.ASSETS.fetch(request);
-    const res = await env.ASSETS.fetch(new Request(origin + '/thread.html', { method: 'GET' }));
+    const res = await env.ASSETS.fetch(new Request(origin + '/thread', { method: 'GET' }));
     if (!res.ok) return env.ASSETS.fetch(request);
     const pageTitle = t.title + ' · 晚风入五中';
     const desc = String(t.content || '').replace(/\s+/g, ' ').slice(0, 120);

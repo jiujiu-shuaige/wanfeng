@@ -58,7 +58,7 @@ const api = {
           let xml = '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n';
           xml += '  <url><loc>' + origin + '/</loc><changefreq>hourly</changefreq><priority>1.0</priority></url>\n';
           for (const t of list) {
-            xml += '  <url><loc>' + origin + '/thread.html?id=' + t.id + '</loc><lastmod>' + xmlEsc(t.created_at || '') + '</lastmod><changefreq>daily</changefreq><priority>0.8</priority></url>\n';
+            xml += '  <url><loc>' + origin + '/thread?id=' + t.id + '</loc><lastmod>' + xmlEsc(t.created_at || '') + '</lastmod><changefreq>daily</changefreq><priority>0.8</priority></url>\n';
           }
           xml += '</urlset>\n';
           return new Response(xml, { status: 200, headers: { 'Content-Type': 'application/xml; charset=utf-8', 'Cache-Control': 'public, max-age=300' } });
@@ -67,7 +67,7 @@ const api = {
         let rss = '<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0"><channel>\n';
         rss += '<title>晚风入五中</title><link>' + origin + '/</link><description>五中人的校园树洞 · 发帖 · 回复 · 分享</description><language>zh-CN</language>\n';
         for (const t of list.slice(0, 20)) {
-          const link = origin + '/thread.html?id=' + t.id;
+          const link = origin + '/thread?id=' + t.id;
           rss += '<item><title>' + xmlEsc(t.title) + '</title><link>' + link + '</link><guid isPermaLink="true">' + link + '</guid><description>' + xmlEsc(t.excerpt || '') + '</pubDate>' + new Date(t.created_at || Date.now()).toUTCString() + '</pubDate></item>\n';
         }
         rss += '</channel></rss>\n';
@@ -1489,7 +1489,7 @@ async function seoPage(request, env) {
     let cards = '';
     for (const t of rows) {
       const bg = (t.bg_color && /^#[0-9a-fA-F]{6}$/.test(t.bg_color)) ? ' style="background:' + t.bg_color + ';border-color:' + t.bg_color + '"' : '';
-      cards += '<a class="thread-card" href="thread.html?id=' + t.id + '"' + bg + '>'
+      cards += '<a class="thread-card" href="thread?id=' + t.id + '"' + bg + '>'
         + '<h2 class="title">' + (t.pinned ? '<span class="badge-pin">置顶</span>' : '') + (t.featured ? '<span class="badge-feature">精华</span>' : '') + escHtml(t.title) + '</h2>'
         + '<div class="excerpt">' + escHtml(t.excerpt) + '</div>'
         + '<div class="meta"><span class="tag-pill">' + escHtml(t.tag) + '</span><span>' + escHtml(t.nickname || '无主') + '</span><span>' + escHtml(String(t.created_at || '').slice(0, 10)) + '</span><span class="likes">👍 ' + (t.like_count || 0) + '</span><span class="replies">💬 ' + (t.reply_count || 0) + '</span></div></a>';
@@ -1498,7 +1498,7 @@ async function seoPage(request, env) {
       element(el) { el.setInnerContent(cards, { html: true }); }
     }).transform(res);
   }
-  if (path === '/thread.html') {
+  if (path === '/thread.html' || path === '/thread') {
     const id = parseInt(url.searchParams.get('id') || '0', 10);
     if (!id) return env.ASSETS.fetch(request);
     let t = null, replies = [];
@@ -1514,7 +1514,7 @@ async function seoPage(request, env) {
     if (!res.ok) return env.ASSETS.fetch(request);
     const pageTitle = t.title + ' · 晚风入五中';
     const desc = String(t.content || '').replace(/\s+/g, ' ').slice(0, 120);
-    const canon = origin + '/thread.html?id=' + t.id;
+    const canon = origin + '/thread?id=' + t.id;
     const headExtra = '<meta name="description" content="' + escHtml(desc) + '">'
       + '<link rel="canonical" href="' + canon + '">'
       + '<meta property="og:type" content="article">'
@@ -1528,11 +1528,14 @@ async function seoPage(request, env) {
       return '<div class="reply"><div class="r-text">' + escHtml(r.content) + '</div><div class="r-meta">' + escHtml(r.nickname || '无主') + ' · ' + escHtml(String(r.created_at || '').slice(0, 10)) + '</div></div>';
     }).join('');
     const article = '<article class="post"' + bgStyle + '><div class="meta"><span class="tag-pill">' + escHtml(t.tag) + '</span><span>楼主：' + escHtml(t.nickname || '无主') + '</span><span>' + escHtml(String(t.created_at || '').slice(0, 10)) + '</span></div><h2>' + (t.pinned ? '<span class="badge-pin">置顶</span>' : '') + (t.featured ? '<span class="badge-feature">精华</span>' : '') + escHtml(t.title) + '</h2><div class="body">' + escHtml(t.content) + '</div></article><div class="reply-head"><h3>全部回复（' + replies.length + '）</h3></div><div class="replies">' + repliesHtml + '</div>';
+    // 头部元信息用字符串替换（比 HTMLRewriter 的 head.append 更稳），正文用 HTMLRewriter 注入
+    let html = await res.text();
+    html = html.replace(/<title>[\s\S]*?<\/title>/i, '<title>' + escHtml(pageTitle) + '</title>');
+    html = html.replace(/<\/head>/i, headExtra + '</head>');
+    const res2 = new Response(html, { status: res.status, headers: res.headers });
     return new HTMLRewriter()
-      .on('title', { element(el) { el.setInnerContent(pageTitle); } })
-      .on('head', { element(el) { el.append(headExtra, { html: true }); } })
       .on('#content', { element(el) { el.setInnerContent(article, { html: true }); } })
-      .transform(res);
+      .transform(res2);
   }
   return env.ASSETS.fetch(request);
 }
@@ -1547,7 +1550,7 @@ export default {
     if (path === '/robots.txt' || path === '/sitemap.xml' || path === '/rss.xml') {
       return api.fetch(request, env);
     }
-    if (request.method === 'GET' && (path === '/' || path === '/index.html' || path === '/thread.html')) {
+    if (request.method === 'GET' && (path === '/' || path === '/index.html' || path === '/thread.html' || path === '/thread')) {
       try { return await seoPage(request, env); } catch (e) {}
     }
     return env.ASSETS.fetch(request);

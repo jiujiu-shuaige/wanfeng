@@ -3,6 +3,8 @@
 // 演示用管理员口令：wanfeng-admin
 (function () {
   var KEY = 'wf_demo_db_v3';
+  var POINTS_CFG = { signBase: 25, signStreakStep: 10, signStreakMax: 50, newUserPoints: 100, signDailyCap: 0, titleCost: 188, titleMin: 1, titleMax: 15, titleCooldownDays: 3, titleRefundOnReject: true, adminPoints: 99999, intro: '公益积分商城，每天看看就得皮肤' };
+  function cnDateStr(offset) { var d = new Date(Date.now() + 8 * 3600000 + (offset || 0) * 86400000); return d.toISOString().slice(0, 10); }
   var ADMIN = 'wanfeng-admin';
   var IPH = 'demo0ip0';           // 演示里所有人算同一个身份
   var NICK = '晚风#207';
@@ -51,9 +53,30 @@
       follows: [],
       complaints: [],
       securityLogs: [],
+      signins: [],
+      pointLogs: [],
+      titleRequests: [],
+      shopItems: [
+        { id: 1, kind: 'skin', code: 'skin_sakura', name: '樱花粉', description: '粉粉嫩嫩的樱花配色皮肤', price: 333, enabled: 1, sort: 10 },
+        { id: 2, kind: 'skin', code: 'skin_mint', name: '薄荷绿', description: '清清爽爽的薄荷绿皮肤', price: 333, enabled: 1, sort: 11 },
+        { id: 3, kind: 'skin', code: 'skin_sea', name: '海盐蓝', description: '通透干净的海盐蓝皮肤', price: 333, enabled: 1, sort: 12 },
+        { id: 4, kind: 'pet', code: 'pet_cockatiel', name: '玄凤鹦鹉', description: '黄脸小冠，会啾啾叫', price: 100, enabled: 1, sort: 20 },
+        { id: 5, kind: 'pet', code: 'pet_cat', name: '小猫', description: '蓝眼睛小白猫，软乎乎', price: 100, enabled: 1, sort: 21 },
+        { id: 6, kind: 'pet', code: 'pet_turtle', name: '小乌龟', description: '四肢着地慢悠悠的小绿龟', price: 100, enabled: 1, sort: 22 },
+        { id: 7, kind: 'pet', code: 'pet_fox', name: '小狐狸', description: '大尾巴带白尖的小橘狐', price: 100, enabled: 1, sort: 23 },
+        { id: 8, kind: 'pet', code: 'pet_shiba', name: '柴犬', description: '卷尾巴豆豆眉的小柴', price: 100, enabled: 1, sort: 24 },
+        { id: 9, kind: 'pet', code: 'pet_fish', name: '小鱼', description: '会吐泡泡的小金鱼', price: 100, enabled: 1, sort: 25 },
+        { id: 10, kind: 'skin', code: 'skin_sunset', name: '落日橙', description: '暖洋洋的落日晚霞', price: 333, enabled: 1, sort: 13 },
+        { id: 11, kind: 'skin', code: 'skin_grape', name: '葡萄紫', description: '梦幻紫葡萄配色', price: 333, enabled: 1, sort: 14 },
+        { id: 12, kind: 'skin', code: 'skin_latte', name: '奶茶棕', description: '温柔奶茶色', price: 333, enabled: 1, sort: 15 },
+        { id: 13, kind: 'skin', code: 'skin_forest', name: '森林绿', description: '清爽森林气息', price: 333, enabled: 1, sort: 16 },
+        { id: 14, kind: 'skin', code: 'skin_mono', name: '极简灰', description: '高级性冷淡灰', price: 333, enabled: 1, sort: 17 },
+        { id: 15, kind: 'skin', code: 'skin_gold', name: '香槟金', description: '低调香槟金', price: 333, enabled: 1, sort: 18 }
+      ],
+      userItems: [],
       tags: ['闲聊', '悄悄话', '感谢', '祝福', '寻物', '点歌', '学习', '投票'],
       settings: { review_mode: 'on' },
-      seq: { thread: 4, reply: 6, report: 1, ban: 1, user: 1, poll: 1, pollOpt: 1, message: 1, notification: 1, consent: 1 }
+      seq: { thread: 4, reply: 6, report: 1, ban: 1, user: 1, poll: 1, pollOpt: 1, message: 1, notification: 1, consent: 1, pointLog: 1, titleReq: 1 }
     };
   }
 
@@ -85,10 +108,12 @@
       if (raw) {
         var db = JSON.parse(raw);
         if (db && db.threads && db.replies && db.seq) {
-          ['favorites', 'blocks', 'messages', 'chatConsents', 'notifications', 'follows', 'complaints', 'securityLogs'].forEach(function (k) { if (!db[k]) db[k] = []; });
+          ['favorites', 'blocks', 'messages', 'chatConsents', 'notifications', 'follows', 'complaints', 'securityLogs', 'signins', 'pointLogs', 'titleRequests', 'shopItems', 'userItems'].forEach(function (k) { if (!db[k]) db[k] = []; });
           if (db.seq.message === undefined) db.seq.message = 1;
           if (db.seq.notification === undefined) db.seq.notification = 1;
           if (db.seq.consent === undefined) db.seq.consent = 1;
+          if (db.seq.pointLog === undefined) db.seq.pointLog = 1;
+          if (db.seq.titleReq === undefined) db.seq.titleReq = 1;
           return db;
         }
       }
@@ -298,7 +323,7 @@
       if (!/^[A-Za-z0-9_\u4e00-\u9fa5]{2,16}$/.test(rname)) fail('用户名要 2～16 位，只能用中文、字母、数字、下划线', 400);
       if (rpwd.length < 6 || rpwd.length > 64) fail('密码要 6～64 位', 400);
       if ((db.users || []).some(function (u) { return u.username === rname; })) fail('这个用户名已经有人用了，换一个', 409);
-      var nu = { id: db.seq.user++, username: rname, nickname: '', password: rpwd, role: rname === 'admin' ? 'admin' : 'user', title: rname === 'admin' ? '站长' : '', avatar: '', bio: '', device_lock: 0, created_at: nowIso() };
+      var nu = { id: db.seq.user++, username: rname, nickname: '', password: rpwd, role: rname === 'admin' ? 'admin' : 'user', title: rname === 'admin' ? '站长' : '', avatar: '', bio: '', device_lock: 0, points: rname === 'admin' ? (POINTS_CFG.adminPoints || 0) : (POINTS_CFG.newUserPoints || 0), pet: 'xiaohei', skin: '', created_at: nowIso() };
       db.users.push(nu);
       var ntoken = 'demo_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
       db.sessions[ntoken] = nu.id;
@@ -352,7 +377,7 @@
       if (!mu) fail('未登录', 401);
       var myThreads = (db.threads || []).filter(function (t) { return t.user_id === mu.id; }).length;
       var myReplies = (db.replies || []).filter(function (r) { return r.user_id === mu.id && r.status === 'visible'; }).length;
-      return { user: { id: mu.id, username: mu.username, nickname: mu.nickname || '', role: mu.role || 'user', title: mu.title || '', avatar: mu.avatar || '', bio: mu.bio || '', device_lock: mu.device_lock ? 1 : 0, created_at: mu.created_at }, threadCount: myThreads, replyCount: myReplies };
+      return { user: { id: mu.id, username: mu.username, nickname: mu.nickname || '', role: mu.role || 'user', title: mu.title || '', avatar: mu.avatar || '', bio: mu.bio || '', device_lock: mu.device_lock ? 1 : 0, points: mu.points || 0, pet: mu.pet || 'xiaohei', skin: mu.skin || '', created_at: mu.created_at }, threadCount: myThreads, replyCount: myReplies };
     }
 
     if (method === 'GET' && p === '/api/me/threads') {
@@ -892,6 +917,139 @@
       return { notifications: icN, messages: icM, total: icN + icM };
     }
 
+    // ---------- 皮肤系统 / 宠物系统（演示） ----------
+    if (method === 'GET' && p === '/api/shop/items') {
+      var siU = currentUser(db, opt);
+      var ownedCodes = [];
+      if (siU) {
+        (db.userItems || []).forEach(function (ui) {
+          if (ui.user_id !== siU.id) return;
+          var it = (db.shopItems || []).find(function (x) { return x.id === ui.item_id; });
+          if (it) ownedCodes.push(it.code);
+        });
+      }
+      var siItems = (db.shopItems || []).filter(function (x) { return x.enabled; }).slice().sort(function (a, b) { return (a.kind === b.kind ? (a.sort - b.sort) : (a.kind < b.kind ? -1 : 1)); });
+      return { items: siItems, owned: ownedCodes, pet: siU ? (siU.pet || 'xiaohei') : '', skin: siU ? (siU.skin || '') : '', points: siU ? (siU.points || 0) : 0 };
+    }
+    if (method === 'POST' && p === '/api/shop/buy') {
+      var byMe = currentUser(db, opt);
+      if (!byMe) fail('请先登录再兑换', 401);
+      var byCode = clean(body.code).slice(0, 40);
+      var byItem = (db.shopItems || []).find(function (x) { return x.code === byCode && x.enabled; });
+      if (!byItem) fail('商品不存在或已下架', 404);
+      if ((db.userItems || []).some(function (ui) { return ui.user_id === byMe.id && ui.item_id === byItem.id; })) fail('你已经拥有这个了', 409);
+      var byPrice = Math.max(0, parseInt(byItem.price, 10) || 0);
+      if ((byMe.points || 0) < byPrice) fail('积分不够，需要 ' + byPrice + ' 积分', 400);
+      byMe.points = (byMe.points || 0) - byPrice;
+      if (!db.userItems) db.userItems = [];
+      db.userItems.push({ user_id: byMe.id, item_id: byItem.id, acquired_at: nowIso() });
+      if (byPrice > 0) db.pointLogs.push({ id: db.seq.pointLog++, user_id: byMe.id, delta: -byPrice, reason: '兑换' + (byItem.kind === 'pet' ? '宠物' : '皮肤') + '「' + byItem.name + '」', created_at: nowIso() });
+      save(db);
+      return { ok: true, code: byItem.code, points: byMe.points };
+    }
+    if (method === 'POST' && p === '/api/me/pet') {
+      var ptU = currentUser(db, opt);
+      if (!ptU) fail('请先登录', 401);
+      var petKey = clean(body.pet);
+      var PET_ITEM_MAP = { cockatiel: 'pet_cockatiel', cat: 'pet_cat', turtle: 'pet_turtle', fox: 'pet_fox', shiba: 'pet_shiba', fish: 'pet_fish' };
+      if (['xiaohei', 'cockatiel', 'cat', 'turtle', 'fox', 'shiba', 'fish'].indexOf(petKey) === -1) fail('没有这只宠物', 400);
+      if (petKey !== 'xiaohei') {
+        var pcode = PET_ITEM_MAP[petKey];
+        var pitem = (db.shopItems || []).find(function (x) { return x.code === pcode; });
+        var pown = pitem && (db.userItems || []).some(function (ui) { return ui.user_id === ptU.id && ui.item_id === pitem.id; });
+        if (!pown) fail('还没有解锁这只宠物，先到「积分中心 → 宠物系统」兑换吧', 403);
+      }
+      ptU.pet = petKey;
+      save(db);
+      return { ok: true, pet: petKey };
+    }
+    if (method === 'POST' && p === '/api/me/skin') {
+      var skU = currentUser(db, opt);
+      if (!skU) fail('请先登录', 401);
+      var skKey = clean(body.skin);
+      var SKIN_ITEM_MAP = { sakura: 'skin_sakura', mint: 'skin_mint', sea: 'skin_sea' };
+      if (['light', 'dark', 'sakura', 'mint', 'sea'].indexOf(skKey) === -1) fail('没有这个皮肤', 400);
+      var savedSkin = (skKey === 'light' || skKey === 'dark') ? '' : skKey;
+      if (savedSkin) {
+        var scode = SKIN_ITEM_MAP[skKey];
+        var sitem = (db.shopItems || []).find(function (x) { return x.code === scode; });
+        var sown = sitem && (db.userItems || []).some(function (ui) { return ui.user_id === skU.id && ui.item_id === sitem.id; });
+        if (!sown) fail('还没有解锁这款皮肤，先到「积分中心 → 皮肤系统」兑换吧', 403);
+      }
+      skU.skin = savedSkin;
+      save(db);
+      return { ok: true, skin: skKey };
+    }
+
+    // ---------- 积分与签到（演示） ----------
+    if (method === 'GET' && p === '/api/me/points') {
+      var ptMe = currentUser(db, opt);
+      if (!ptMe) fail('未登录', 401);
+      var todayS = cnDateStr(0), yestS = cnDateStr(-1);
+      var mySigns = (db.signins || []).filter(function (s) { return s.user_id === ptMe.id; }).sort(function (a, b) { return String(b.sign_date).localeCompare(String(a.sign_date)); });
+      var lastS = mySigns[0] || null;
+      var signedToday = !!(lastS && lastS.sign_date === todayS);
+      var streakS = 0;
+      if (lastS && (lastS.sign_date === todayS || lastS.sign_date === yestS)) streakS = lastS.streak || 1;
+      var nextStreakS = signedToday ? streakS : ((lastS && lastS.sign_date === yestS) ? streakS + 1 : 1);
+      var nextRewardS = POINTS_CFG.signBase + (nextStreakS - 1) * POINTS_CFG.signStreakStep;
+      if (POINTS_CFG.signStreakMax > 0) nextRewardS = Math.min(POINTS_CFG.signStreakMax, nextRewardS);
+      if (nextRewardS < 0) nextRewardS = 0;
+      var myReqs = (db.titleRequests || []).filter(function (r) { return r.user_id === ptMe.id; }).sort(function (a, b) { return b.id - a.id; });
+      var pendReq = myReqs.filter(function (r) { return r.status === 'pending'; })[0] || null;
+      return {
+        points: ptMe.points || 0, signed_today: signedToday, streak: streakS, next_streak: nextStreakS, next_reward: nextRewardS,
+        current_title: ptMe.title || '',
+        config: { intro: POINTS_CFG.intro, signBase: POINTS_CFG.signBase, signStreakStep: POINTS_CFG.signStreakStep, signStreakMax: POINTS_CFG.signStreakMax, titleCost: POINTS_CFG.titleCost, titleMin: POINTS_CFG.titleMin, titleMax: POINTS_CFG.titleMax, titleRefundOnReject: POINTS_CFG.titleRefundOnReject },
+        pending_request: pendReq ? { id: pendReq.id, title: pendReq.title, cost: pendReq.cost, created_at: pendReq.created_at } : null,
+        requests: myReqs.slice(0, 10)
+      };
+    }
+    if (method === 'POST' && p === '/api/me/signin') {
+      var sgMe = currentUser(db, opt);
+      if (!sgMe) fail('请先登录再签到', 401);
+      var sgToday = cnDateStr(0), sgYest = cnDateStr(-1);
+      if ((db.signins || []).some(function (s) { return s.user_id === sgMe.id && s.sign_date === sgToday; })) fail('今天已经签到过了，明天再来～', 409);
+      var sgLast = (db.signins || []).filter(function (s) { return s.user_id === sgMe.id; }).sort(function (a, b) { return String(b.sign_date).localeCompare(String(a.sign_date)); })[0] || null;
+      var sgStreak = (sgLast && sgLast.sign_date === sgYest) ? ((sgLast.streak || 1) + 1) : 1;
+      var sgReward = POINTS_CFG.signBase + (sgStreak - 1) * POINTS_CFG.signStreakStep;
+      if (POINTS_CFG.signStreakMax > 0) sgReward = Math.min(POINTS_CFG.signStreakMax, sgReward);
+      if (sgReward < 0) sgReward = 0;
+      if (!db.signins) db.signins = [];
+      db.signins.push({ user_id: sgMe.id, sign_date: sgToday, reward: sgReward, streak: sgStreak, created_at: nowIso() });
+      sgMe.points = (sgMe.points || 0) + sgReward;
+      db.pointLogs.push({ id: db.seq.pointLog++, user_id: sgMe.id, delta: sgReward, reason: '每日签到（连续 ' + sgStreak + ' 天）', created_at: nowIso() });
+      save(db);
+      return { ok: true, reward: sgReward, streak: sgStreak, points: sgMe.points };
+    }
+    if (method === 'GET' && p === '/api/me/point-logs') {
+      var plMe = currentUser(db, opt);
+      if (!plMe) fail('未登录', 401);
+      return { list: (db.pointLogs || []).filter(function (x) { return x.user_id === plMe.id; }).sort(function (a, b) { return b.id - a.id; }).slice(0, 100) };
+    }
+    if (method === 'POST' && p === '/api/me/title-request') {
+      var tqMe = currentUser(db, opt);
+      if (!tqMe) fail('请先登录', 401);
+      var tqTitle = clean(body.title).replace(/\s+/g, '');
+      if (tqTitle.length < POINTS_CFG.titleMin || tqTitle.length > POINTS_CFG.titleMax) fail('称号要 ' + POINTS_CFG.titleMin + '～' + POINTS_CFG.titleMax + ' 个字，不能带空格', 400);
+      if (!/^[A-Za-z0-9_\u4e00-\u9fa5]+$/.test(tqTitle)) fail('称号只能用中文、字母、数字、下划线', 400);
+      if (/^(无主|管理员|站长|版主|官方|系统|admin|administrator|system)$/i.test(tqTitle) || /(管理员|站长|版主|无主)/.test(tqTitle)) fail('这个称号不能用，换一个吧', 400);
+      if (containsLink(tqTitle) || BANNED.some(function (w) { return tqTitle.indexOf(w) !== -1; })) fail('称号包含不允许的内容', 400);
+      if ((db.titleRequests || []).some(function (r) { return r.user_id === tqMe.id && r.status === 'pending'; })) fail('你已有一个称号申请正在审核中，请等待处理', 409);
+      if (POINTS_CFG.titleCooldownDays > 0) {
+        var lr = (db.titleRequests || []).filter(function (r) { return r.user_id === tqMe.id; }).sort(function (a, b) { return b.id - a.id; })[0];
+        if (lr && lr.created_at && Date.now() < new Date(lr.created_at).getTime() + POINTS_CFG.titleCooldownDays * 86400000) fail('两次称号申请需间隔 ' + POINTS_CFG.titleCooldownDays + ' 天，请稍后再试', 429);
+      }
+      if ((tqMe.points || 0) < POINTS_CFG.titleCost) fail('积分不够，需要 ' + POINTS_CFG.titleCost + ' 积分，你当前有 ' + (tqMe.points || 0) + ' 积分', 400);
+      tqMe.points = (tqMe.points || 0) - POINTS_CFG.titleCost;
+      if (!db.titleRequests) db.titleRequests = [];
+      var tqNow = nowIso();
+      db.titleRequests.push({ id: db.seq.titleReq++, user_id: tqMe.id, title: tqTitle, cost: POINTS_CFG.titleCost, status: 'pending', reason: '', created_at: tqNow, handled_at: null, handled_by: null });
+      db.pointLogs.push({ id: db.seq.pointLog++, user_id: tqMe.id, delta: -POINTS_CFG.titleCost, reason: '申请自定义称号「' + tqTitle + '」', created_at: tqNow });
+      save(db);
+      return { ok: true, message: '已提交称号申请，等待管理员审核' };
+    }
+
     // ---------- 侵权 / 违法不良信息举报（公开提交，演示） ----------
     if (method === 'POST' && p === '/api/complaints') {
       var ctype = clean(body.type).slice(0, 20) || '其他';
@@ -912,6 +1070,50 @@
     }
 
     if (p.indexOf('/api/admin/') === 0) checkAdmin(db, opt);
+
+    if (method === 'GET' && p === '/api/admin/title-requests') {
+      var trl = (db.titleRequests || []).slice().sort(function (a, b) {
+        var pa = a.status === 'pending' ? 0 : 1, pb = b.status === 'pending' ? 0 : 1;
+        return (pa - pb) || (b.id - a.id);
+      }).map(function (r) {
+        var u = (db.users || []).find(function (x) { return x.id === r.user_id; }) || {};
+        return Object.assign({ username: u.username || '', nickname: u.nickname || '', current_title: u.title || '' }, r);
+      });
+      return { list: trl };
+    }
+    var trApD = p.match(/^\/api\/admin\/title-request\/(\d+)\/approve$/);
+    if (method === 'POST' && trApD) {
+      var trAId = parseInt(trApD[1], 10);
+      var trA = (db.titleRequests || []).find(function (r) { return r.id === trAId; });
+      if (!trA) fail('申请不存在', 404);
+      if (trA.status !== 'pending') fail('该申请已处理过了', 400);
+      var trATitle = clean(body.title || trA.title).replace(/\s+/g, '').slice(0, 12);
+      if (!trATitle) fail('称号不能为空', 400);
+      var trAUser = (db.users || []).find(function (u) { return u.id === trA.user_id; });
+      if (!trAUser) fail('用户不存在', 404);
+      trA.status = 'approved'; trA.title = trATitle; trA.reason = clean(body.reason).slice(0, 100); trA.handled_at = nowIso();
+      trAUser.title = trATitle;
+      demoLog(db, opt, 'title_approve', 'req#' + trAId + ' user#' + trA.user_id + ' title=' + trATitle);
+      save(db);
+      return { ok: true, title: trATitle };
+    }
+    var trRjD = p.match(/^\/api\/admin\/title-request\/(\d+)\/reject$/);
+    if (method === 'POST' && trRjD) {
+      var trRId = parseInt(trRjD[1], 10);
+      var trR = (db.titleRequests || []).find(function (r) { return r.id === trRId; });
+      if (!trR) fail('申请不存在', 404);
+      if (trR.status !== 'pending') fail('该申请已处理过了', 400);
+      var trRReason = clean(body.reason).slice(0, 100) || '不符合要求';
+      trR.status = 'rejected'; trR.reason = trRReason; trR.handled_at = nowIso();
+      if (POINTS_CFG.titleRefundOnReject) {
+        var trRUser = (db.users || []).find(function (u) { return u.id === trR.user_id; });
+        if (trRUser) trRUser.points = (trRUser.points || 0) + (trR.cost || 0);
+        db.pointLogs.push({ id: db.seq.pointLog++, user_id: trR.user_id, delta: trR.cost || 0, reason: '称号申请被驳回退款（' + trRReason + '）', created_at: nowIso() });
+      }
+      demoLog(db, opt, 'title_reject', 'req#' + trRId + ' reason=' + trRReason);
+      save(db);
+      return { ok: true };
+    }
 
     if (method === 'GET' && p === '/api/admin/complaints') {
       var acpl = (db.complaints || []).slice().sort(function (a, b) { return (a.status - b.status) || (b.id - a.id); });
@@ -1029,8 +1231,13 @@
       if (!tu) fail('账号不存在', 404);
       var meU = currentUser(db, opt);
       if (roleV === 'user' && meU && meU.id === uidR) fail('不能取消自己的管理员身份', 400);
+      var wasAdmin = tu.role === 'admin';
       tu.role = roleV;
       if (roleV === 'user') tu.title = '';
+      if (roleV === 'admin' && !wasAdmin && POINTS_CFG.adminPoints > 0) {
+        tu.points = (tu.points || 0) + POINTS_CFG.adminPoints;
+        db.pointLogs.push({ id: db.seq.pointLog++, user_id: tu.id, delta: POINTS_CFG.adminPoints, reason: '管理员初始积分', created_at: nowIso() });
+      }
       save(db);
       return { ok: true };
     }
@@ -1081,6 +1288,10 @@
         if (r.user_id === pUid) { r.user_id = null; r.nickname = '无主'; pReplies++; }
       });
       db.favorites = (db.favorites || []).filter(function (f) { return f.user_id !== pUid; });
+      db.signins = (db.signins || []).filter(function (s) { return s.user_id !== pUid; });
+      db.pointLogs = (db.pointLogs || []).filter(function (l) { return l.user_id !== pUid; });
+      db.titleRequests = (db.titleRequests || []).filter(function (r) { return r.user_id !== pUid; });
+      db.userItems = (db.userItems || []).filter(function (i) { return i.user_id !== pUid; });
       db.blocks = (db.blocks || []).filter(function (b) { return b.blocker_id !== pUid && b.blocked_id !== pUid; });
       db.messages = (db.messages || []).filter(function (m) { return m.from_id !== pUid && m.to_id !== pUid; });
       db.chatConsents = (db.chatConsents || []).filter(function (c) { return c.user_a !== pUid && c.user_b !== pUid; });

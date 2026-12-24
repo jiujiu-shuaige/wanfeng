@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>我的账号 · 晚风仍在</title>
   <link rel="stylesheet" href="style.css">
-  <script>try{if(localStorage.getItem('wf_theme')==='dark')document.documentElement.setAttribute('data-theme','dark');}catch(e){}</script>
+  <script>try{var t=localStorage.getItem('wf_theme');if(t&&t!=='light')document.documentElement.setAttribute('data-theme',t);}catch(e){}</script>
 </head>
 <body>
   <div class="topbar">
@@ -87,6 +87,11 @@
           threads = d.list || [];
         } catch (e) {}
         var blocks = [];
+        var ownedItems = {};
+        try {
+          var shd = await WF.api('/api/shop/items');
+          (shd.owned || []).forEach(function (c) { ownedItems[c] = 1; });
+        } catch (e) {}
         try {
           var fd = await WF.api('/api/me/favorites');
           favs = fd.list || [];
@@ -109,6 +114,7 @@
               '</div>' +
             '</div>' +
             '<div class="profile-actions">' +
+              '<a class="btn primary small" href="points.html">🏅 积分中心</a>' +
               '<button class="btn primary small" id="editBtn">✏️ 编辑资料</button>' +
               '<button class="btn" id="logoutBtn">退出登录</button>' +
             '</div>' +
@@ -143,7 +149,9 @@
           '<div class="reply-head"><h3>⭐ 我的收藏</h3></div>' +
           '<div class="thread-list" id="favList"></div>' +
           '<div class="reply-head"><h3>🚫 我的黑名单</h3></div>' +
-          '<div class="admin-box" id="blockList"></div>';
+          '<div class="admin-box" id="blockList"></div>' +
+          '<div class="reply-head"><h3>🐾 我的桌宠</h3></div>' +
+          '<div class="admin-box" id="petBox"></div>';
 
         contentEl.innerHTML = html;
 
@@ -255,6 +263,41 @@
               });
             });
           }
+        }
+
+        var petBox = document.getElementById('petBox');
+        if (petBox) {
+          var PETS = [
+            { k: 'xiaohei', n: '小黑', d: '原版小黑猫，会喵喵叫', e: '🐈‍⬛' },
+            { k: 'cockatiel', n: '玄凤鹦鹉', d: '头顶小黄冠，会啾啾叫', e: '🦜', code: 'pet_cockatiel', price: 100 },
+            { k: 'cat', n: '小猫', d: '蓝眼睛小白猫，软乎乎', e: '🐱', code: 'pet_cat', price: 100 },
+            { k: 'turtle', n: '小乌龟', d: '四肢着地慢悠悠', e: '🐢', code: 'pet_turtle', price: 100 },
+            { k: 'fox', n: '小狐狸', d: '大尾巴小橘狐', e: '🦊', code: 'pet_fox', price: 100 },
+            { k: 'shiba', n: '柴犬', d: '卷尾巴豆豆眉', e: '🐕', code: 'pet_shiba', price: 100 },
+            { k: 'fish', n: '小鱼', d: '会吐泡泡的小金鱼', e: '🐟', code: 'pet_fish', price: 100 }
+          ];
+          var curKind = 'xiaohei';
+          try { curKind = localStorage.getItem('wf_pet_kind_v1') || (u.pet || 'xiaohei'); } catch (e) {}
+          petBox.innerHTML = '<div class="snapshot" style="margin-bottom:8px">选一只陪你逛网站（所有页面通用）；🔒 的宠物需要到 <a class="blue-link" href="points.html">积分中心 → 宠物系统</a> 用 100 积分兑换。</div>' +
+            '<div class="pet-grid">' + PETS.map(function (p) {
+              var owned = !p.code || !!ownedItems[p.code];
+              return '<button type="button" class="pet-opt' + (p.k === curKind ? ' active' : '') + (owned ? '' : ' shop-locked') + '" data-kind="' + p.k + '" data-owned="' + (owned ? '1' : '0') + '">' +
+                '<span class="pet-emoji">' + p.e + '</span><span class="pet-oname">' + (owned ? '' : '🔒 ') + p.n + (p.k === curKind ? ' ✓' : '') + '</span><span class="pet-odesc">' + (owned ? p.d : '需 ' + p.price + ' 积分兑换') + '</span></button>';
+            }).join('') + '</div>';
+          petBox.querySelectorAll('[data-kind]').forEach(function (b) {
+            b.addEventListener('click', async function () {
+              var k = b.getAttribute('data-kind');
+              if (b.getAttribute('data-owned') !== '1') {
+                if (confirm('这只宠物还没有解锁，去积分中心 → 宠物系统用 100 积分兑换吗？')) location.href = 'points.html';
+                return;
+              }
+              try {
+                await WF.api('/api/me/pet', { method: 'POST', body: { pet: k } });
+                try { localStorage.setItem('wf_pet_kind_v1', k); } catch (e) {}
+                location.reload();
+              } catch (e) { alert(e.message); }
+            });
+          });
         }
 
         var deviceBox = document.getElementById('deviceBox');

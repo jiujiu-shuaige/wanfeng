@@ -98,6 +98,10 @@
       try {
         var d = await this.api('/api/auth/me');
         try { sessionStorage.setItem('wf_me', JSON.stringify({ t: token, at: Date.now(), d: d })); } catch (e2) {}
+        // 新设备同步：本地还没选过宠物时，用账号里保存的宠物
+        try {
+          if (d && d.user && d.user.pet && !localStorage.getItem('wf_pet_kind_v1')) localStorage.setItem('wf_pet_kind_v1', d.user.pet);
+        } catch (e3) {}
         return d;
       } catch (e) {
         if (e.status === 401) { this.clearToken(); return null; }
@@ -203,6 +207,14 @@
         }
         msg.id = 'wfInboxLink';
         msg.innerHTML = '💬 消息<span class="nav-badge" id="wfInboxBadge" hidden></span>';
+        var pts = document.getElementById('wfPointsLink') || nav.querySelector('a[href="points.html"]');
+        if (!pts) {
+          pts = document.createElement('a');
+          pts.href = 'points.html';
+          pts.id = 'wfPointsLink';
+          pts.textContent = '🏅 积分';
+          if (authBox) nav.insertBefore(pts, authBox); else nav.appendChild(pts);
+        }
         var help = document.getElementById('wfHelpLink') || nav.querySelector('a[href="help.html"]');
         if (!help) {
           help = document.createElement('a');

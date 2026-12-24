@@ -20,6 +20,12 @@ window.CONFIG = {
 
 // ===== 公共小工具 =====
 (function () {
+  // Service Worker：只缓存静态资源（app.js/style.css/pet.js/pet 图片），加速回访；file:// 演示模式不注册
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    window.addEventListener('load', function () {
+      try { navigator.serviceWorker.register('sw.js').catch(function () {}); } catch (e) {}
+    });
+  }
   var TOKEN_KEY = 'wf_token';
   var DEVICE_KEY = 'wf_device_id';
 
@@ -40,13 +46,6 @@ window.CONFIG = {
     var os = /Windows/i.test(ua) ? 'Windows' : /Android/i.test(ua) ? 'Android' : /iPhone|iPad|iPod/i.test(ua) ? 'iOS' : /Mac OS X|Macintosh/i.test(ua) ? 'macOS' : /Linux/i.test(ua) ? 'Linux' : '未知系统';
     var br = /MicroMessenger/i.test(ua) ? '微信' : /Edg\//i.test(ua) ? 'Edge' : /OPR\//i.test(ua) ? 'Opera' : /Firefox\//i.test(ua) ? 'Firefox' : /Chrome\//i.test(ua) ? 'Chrome' : /Safari\//i.test(ua) ? 'Safari' : '浏览器';
     return os + ' · ' + br;
-  }
-
-  // Service Worker：只缓存静态资源（app.js/style.css/pet.js/pet 图片），加速回访；file:// 演示模式不注册
-  if ('serviceWorker' in navigator && location.protocol === 'https:') {
-    window.addEventListener('load', function () {
-      try { navigator.serviceWorker.register('sw.js').catch(function () {}); } catch (e) {}
-    });
   }
 
   window.WF = {
@@ -119,6 +118,10 @@ window.CONFIG = {
       try {
         var d = await this.api('/api/auth/me');
         try { sessionStorage.setItem('wf_me', JSON.stringify({ t: token, at: Date.now(), d: d })); } catch (e2) {}
+        // 新设备同步：本地还没选过宠物时，用账号里保存的宠物
+        try {
+          if (d && d.user && d.user.pet && !localStorage.getItem('wf_pet_kind_v1')) localStorage.setItem('wf_pet_kind_v1', d.user.pet);
+        } catch (e3) {}
         return d;
       } catch (e) {
         if (e.status === 401) { this.clearToken(); return null; }
@@ -224,6 +227,14 @@ window.CONFIG = {
         }
         msg.id = 'wfInboxLink';
         msg.innerHTML = '💬 消息<span class="nav-badge" id="wfInboxBadge" hidden></span>';
+        var pts = document.getElementById('wfPointsLink') || nav.querySelector('a[href="points.html"]');
+        if (!pts) {
+          pts = document.createElement('a');
+          pts.href = 'points.html';
+          pts.id = 'wfPointsLink';
+          pts.textContent = '🏅 积分';
+          if (authBox) nav.insertBefore(pts, authBox); else nav.appendChild(pts);
+        }
         var help = document.getElementById('wfHelpLink') || nav.querySelector('a[href="help.html"]');
         if (!help) {
           help = document.createElement('a');

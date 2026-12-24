@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>积分中心 · 晚风仍在</title>
+  <meta name="description" content="晚风仍在积分中心：每日签到攒积分，用积分申请自定义称号（管理员审核）。">
+  <link rel="stylesheet" href="style.css">
+  <script>try{var t=localStorage.getItem('wf_theme');if(t&&t!=='light')document.documentElement.setAttribute('data-theme',t);}catch(e){}</script>
+</head>
+<body>
+  <div class="topbar">
+    <div class="inner">
+      <a class="brand" href="index.html">
+        <div class="moon"></div>
+        <div>
+          <h1 data-site-name>晚风仍在</h1>
+          <div class="sub" data-site-slogan>校园树洞 · 发帖 · 回复 · 分享</div>
+        </div>
+      </a>
+      <nav class="nav">
+        <a href="index.html">首页</a>
+        <a href="inbox.html">消息</a>
+        <a href="points.html" class="on">积分</a>
+        <a href="help.html">帮助</a>
+        <div class="auth-box" data-auth-box></div>
+      </nav>
+    </div>
+  </div>
+
+  <div class="wrap">
+    <div class="help-hero">
+      <h2>🏅 积分中心</h2>
+      <p id="pointsIntro">签到攒积分，换称号</p>
+    </div>
+    <div id="pointsBody"><div class="loading">加载中…</div></div>
+    <footer>
+      <div>🌿 <span id="year"></span> <span data-site-name>晚风仍在</span> · 公益网站 · 隐私安全</div>
+    </footer>
+  </div>
+
+  <script src="app.js"></script>
+  <script>if (location.protocol === 'file:') document.write('<script src="demo.js"><\/script>');</script>
+  <script>
+    (function () {
+      WF.applySite();
+      WF.renderAuthBox();
+      var body = document.getElementById('pointsBody');
+      var cur = null;
+
+      var SKIN_META = {
+        light: { key: 'light', name: '默认清爽', desc: '网站默认主题（免费）', sw: 'sw-light' },
+        dark: { key: 'dark', name: '夜间深色', desc: '晚上刷帖不刺眼（免费）', sw: 'sw-dark' },
+        sakura: { key: 'sakura', name: '樱花粉', desc: '粉粉嫩嫩的樱花配色', sw: 'sw-sakura', code: 'skin_sakura' },
+        mint: { key: 'mint', name: '薄荷绿', desc: '清清爽爽的薄荷绿', sw: 'sw-mint', code: 'skin_mint' },
+        sea: { key: 'sea', name: '海盐蓝', desc: '通透干净的海盐蓝', sw: 'sw-sea', code: 'skin_sea' },
+        sunset: { key: 'sunset', name: '落日橙', desc: '暖洋洋的落日晚霞', sw: 'sw-sunset', code: 'skin_sunset' },
+        grape: { key: 'grape', name: '葡萄紫', desc: '梦幻紫葡萄配色', sw: 'sw-grape', code: 'skin_grape' },
+        latte: { key: 'latte', name: '奶茶棕', desc: '温柔奶茶色', sw: 'sw-latte', code: 'skin_latte' },
+        forest: { key: 'forest', name: '森林绿', desc: '清爽森林气息', sw: 'sw-forest', code: 'skin_forest' },
+        mono: { key: 'mono', name: '极简灰', desc: '高级性冷淡灰', sw: 'sw-mono', code: 'skin_mono' },
+        gold: { key: 'gold', name: '香槟金', desc: '低调香槟金', sw: 'sw-gold', code: 'skin_gold' }
+      };
+      var PET_META = {
+        xiaohei: { key: 'xiaohei', name: '小黑', desc: '原版小黑猫（免费）', e: '🐈‍⬛' },
+        cockatiel: { key: 'cockatiel', name: '玄凤鹦鹉', desc: '黄脸小冠，会啾啾叫', e: '🦜', code: 'pet_cockatiel' },
+        cat: { key: 'cat', name: '小猫', desc: '蓝眼睛小白猫，软乎乎', e: '🐱', code: 'pet_cat' },
+        turtle: { key: 'turtle', name: '小乌龟', desc: '四肢着地慢悠悠的小绿龟', e: '🐢', code: 'pet_turtle' },
+        fox: { key: 'fox', name: '小狐狸', desc: '大尾巴带白尖的小橘狐', e: '🦊', code: 'pet_fox' },
+        shiba: { key: 'shiba', name: '柴犬', desc: '卷尾巴豆豆眉的小柴', e: '🐕', code: 'pet_shiba' },
+        fish: { key: 'fish', name: '小鱼', desc: '会吐泡泡的小金鱼', e: '🐟', code: 'pet_fish' }
+      };
+      function curThemeKey() {
+        try { var t = localStorage.getItem('wf_theme'); return (t && SKIN_META[t]) ? t : 'light'; } catch (e) { return 'light'; }
+      }
+      function curPetKey(fallback) {
+        try { var p = localStorage.getItem('wf_pet_kind_v1'); return (p && PET_META[p]) ? p : (fallback || 'xiaohei'); } catch (e) { return fallback || 'xiaohei'; }
+      }
+      function applyThemeLocal(key) {
+        try { localStorage.setItem('wf_theme', key); } catch (e) {}
+        if (key === 'light') document.documentElement.removeAttribute('data-theme');
+        else document.documentElement.setAttribute('data-theme', key);
+      }
+
+      function render(d, shop) {
+        cur = d;
+        var cfg = d.config || {};
+        shop = shop || { items: [], owned: [], points: d.points || 0 };
+        var owned = {};
+        (shop.owned || []).forEach(function (c) { owned[c] = 1; });
+        var byCode = {};
+        (shop.items || []).forEach(function (it) { byCode[it.code] = it; });
+
+        // 皮肤系统
+        var curSkin = curThemeKey();
+        var skinHtml = '';
+        Object.keys(SKIN_META).forEach(function (k) {
+          var m = SKIN_META[k];
+          if (m.code && !byCode[m.code]) return; // 未上架
+          var item = m.code ? byCode[m.code] : null;
+          var price = item ? (item.price || 0) : 0;
+          var isOwned = !m.code || !!owned[m.code];
+          var active = curSkin === k;
+          var btn = '';
+          if (active) btn = '<span class="shop-own">使用中 ✓</span>';
+          else if (isOwned) btn = '<button type="button" class="btn small primary" data-useskin="' + k + '">使用</button>';
+          else if ((d.points || 0) >= price) btn = '<button type="button" class="btn small primary" data-buyskin="' + m.code + '">兑换 ' + price + ' 积分</button>';
+          else btn = '<button type="button" class="btn small" disabled>需要 ' + price + ' 积分</button>';
+          skinHtml += '<div class="shop-item' + (active ? ' active' : '') + '"><span class="skin-swatch ' + m.sw + '"></span>' +
+            '<div class="grow"><div class="shop-name">' + WF.esc(m.name) + '</div><div class="shop-desc">' + WF.esc(m.desc) + '</div></div>' +
+            '<button type="button" class="btn small" data-prevskin="' + k + '">预览</button>' + btn + '</div>';
+        });
+
+        // 宠物系统
+        var curPet = curPetKey(d.pet);
+        var petHtml = '';
+        Object.keys(PET_META).forEach(function (k) {
+          var m = PET_META[k];
+          if (m.code && !byCode[m.code]) return;
+          var item = m.code ? byCode[m.code] : null;
+          var price = item ? (item.price || 0) : 0;
+          var isOwned = !m.code || !!owned[m.code];
+          var active = curPet === k;
+          var btn = '';
+          if (active) btn = '<span class="shop-own">使用中 ✓</span>';
+          else if (isOwned) btn = '<button type="button" class="btn small primary" data-usepet="' + k + '">使用</button>';
+          else if ((d.points || 0) >= price) btn = '<button type="button" class="btn small primary" data-buypet="' + m.code + '">兑换 ' + price + ' 积分</button>';
+          else btn = '<button type="button" class="btn small" disabled>需要 ' + price + ' 积分</button>';
+          petHtml += '<div class="shop-item' + (active ? ' active' : '') + '"><span class="pet-emoji-sm">' + m.e + '</span>' +
+            '<div class="grow"><div class="shop-name">' + (isOwned ? '' : '🔒 ') + WF.esc(m.name) + '</div><div class="shop-desc">' + WF.esc(m.desc) + '</div></div>' +
+            '<button type="button" class="btn small" data-prevpet="' + k + '">预览</button>' + btn + '</div>';
+        });
+        var signBtn = d.signed_today
+          ? '<button class="btn small" disabled>✅ 今天已签到</button>'
+          : '<button class="btn primary" id="signBtn">📅 今日签到 +' + (d.next_reward || 0) + ' 积分</button>';
+        var reqHtml = '';
+        if (d.pending_request) {
+          reqHtml = '<div class="points-pending">⏳ 称号申请审核中：<b>' + WF.esc(d.pending_request.title) + '</b>（' + WF.esc(WF.fmtTime(d.pending_request.created_at)) + ' 提交）</div>';
+        } else {
+          reqHtml = '<div class="points-form-row">' +
+            '<input type="text" id="titleInput" maxlength="' + (cfg.titleMax || 8) + '" placeholder="想申请的称号（' + (cfg.titleMin || 2) + '～' + (cfg.titleMax || 8) + ' 个字，不能带空格）">' +
+            '<button class="btn primary small" id="titleApplyBtn">申请称号（-' + (cfg.titleCost || 0) + ' 积分）</button></div>' +
+            '<div class="snapshot" style="margin-top:4px">提交后先扣积分，管理员审核通过即生效；被驳回会退还积分（以站内规则为准）。不能使用「站长 / 管理员 / 无主」等冒充类称号。</div>';
+        }
+        var statusText = { pending: '审核中', approved: '已通过', rejected: '已驳回' };
+        var hist = (d.requests || []).length ? '<div style="margin-top:10px">' + d.requests.map(function (r) {
+          return '<div class="admin-row"><div class="grow"><b>' + WF.esc(r.title) + '</b> <span class="st ' + (r.status === 'approved' ? 'visible' : (r.status === 'rejected' ? 'deleted' : 'pending')) + '">' + (statusText[r.status] || r.status) + '</span>' +
+            (r.reason ? '<div class="snapshot">原因：' + WF.esc(r.reason) + '</div>' : '') +
+            '<div class="snapshot">' + WF.esc(WF.fmtTime(r.created_at)) + ' · ' + (r.cost || 0) + ' 积分</div></div></div>';
+        }).join('') + '</div>' : '<div class="snapshot" style="margin-top:8px">还没有申请记录</div>';
+
+        body.innerHTML =
+          '<div class="points-grid">' +
+            '<div class="points-card">' +
+              '<div class="points-label">我的积分</div>' +
+              '<div class="points-big" id="pointsNum">' + (d.points || 0) + '</div>' +
+              '<div class="snapshot">当前称号：' + (d.current_title ? '<span class="title-badge">' + WF.esc(d.current_title) + '</span>' : '（无）') + '</div>' +
+            '</div>' +
+            '<div class="points-card">' +
+              '<div class="points-label">每日签到</div>' +
+              '<div class="points-streak">连续签到 <b>' + (d.streak || 0) + '</b> 天</div>' +
+              '<div class="snapshot">规则：每天 +' + (cfg.signBase || 0) + ' 积分，连续签到每天多 +' + (cfg.signStreakStep || 0) + (cfg.signStreakMax ? '，单日最多 +' + cfg.signStreakMax : '') + '</div>' +
+              '<div style="margin-top:10px">' + signBtn + '</div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="admin-box">' +
+            '<h3>🏷️ 自定义称号</h3>' +
+            '<div class="snapshot" style="margin-bottom:8px">需要 <b>' + (cfg.titleCost || 0) + '</b> 积分，管理员审核通过后生效（可在个人资料里看到头衔）。</div>' +
+            reqHtml + hist +
+          '</div>' +
+          '<div class="admin-box">' +
+            '<h3>📜 积分明细</h3>' +
+            '<div id="pointLogs"><div class="loading" style="padding:8px 0">加载中…</div></div>' +
+          '</div>' +
+          '<div class="shop-parallel">' +
+            '<div class="admin-box"><h3>🎨 皮肤系统</h3><div class="snapshot" style="margin-bottom:8px">用积分兑换网站皮肤，点「使用」立即换装。</div><div class="skin-list">' + skinHtml + '</div></div>' +
+            '<div class="admin-box"><h3>🐾 宠物系统</h3><div class="snapshot" style="margin-bottom:8px">用积分领养不同的小宠物，点「使用」就把右下角桌宠换掉。</div><div class="pet-shop-list">' + petHtml + '</div></div>' +
+          '</div>';
+
+        // ===== 皮肤预览（临时换装，不保存）=====
+        function applyThemeAttrOnly(key) {
+          if (!key || key === 'light') document.documentElement.removeAttribute('data-theme');
+          else document.documentElement.setAttribute('data-theme', key);
+        }
+        function exitSkinPreview() {
+          var bar = document.getElementById('skinPreviewBar');
+          if (bar) bar.remove();
+          var saved = 'light';
+          try { saved = localStorage.getItem('wf_theme') || 'light'; } catch (e) {}
+          applyThemeAttrOnly(saved);
+        }
+        body.querySelectorAll('[data-prevskin]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            var key = b.getAttribute('data-prevskin');
+            applyThemeAttrOnly(key);
+            var bar = document.getElementById('skinPreviewBar');
+            if (!bar) {
+              bar = document.createElement('div');
+              bar.id = 'skinPreviewBar';
+              bar.className = 'skin-preview-bar';
+              bar.innerHTML = '<span id="skinPreviewText"></span><button type="button" class="btn small" id="skinPreviewExit">退出预览</button>';
+              document.body.appendChild(bar);
+              document.getElementById('skinPreviewExit').addEventListener('click', exitSkinPreview);
+            }
+            document.getElementById('skinPreviewText').textContent = '👀 正在预览皮肤「' + SKIN_META[key].name + '」（还没保存，点右侧「使用/兑换」才会生效）';
+          });
+        });
+        // ===== 宠物预览弹窗 =====
+        function openPetPreview(key) {
+          var m = PET_META[key];
+          if (!m) return;
+          var old = document.getElementById('petPreviewMask');
+          if (old) old.remove();
+          var mask = document.createElement('div');
+          mask.id = 'petPreviewMask';
+          mask.className = 'modal-mask open';
+          mask.innerHTML = '<div class="modal pet-preview-modal"><button class="close" type="button" id="petPreviewClose">×</button>' +
+            '<h3>' + m.e + ' ' + WF.esc(m.name) + ' · 预览</h3>' +
+            '<div class="snapshot" style="margin-bottom:8px">' + WF.esc(m.desc) + '（点它、双击、拖一拖试试～）</div>' +
+            '<div class="pet-preview-frame"><iframe src="pet-preview.html?pet=' + encodeURIComponent(key) + '" title="宠物预览" tabindex="-1"></iframe></div>' +
+            '<div class="snapshot" style="text-align:center;margin-top:6px">喜欢的话回到列表点「兑换」或「使用」</div></div>';
+          document.body.appendChild(mask);
+          mask.addEventListener('click', function (e) {
+            if (e.target === mask || e.target.id === 'petPreviewClose') mask.remove();
+          });
+        }
+        body.querySelectorAll('[data-prevpet]').forEach(function (b) {
+          b.addEventListener('click', function () { openPetPreview(b.getAttribute('data-prevpet')); });
+        });
+
+        async function buyItem(code, label) {
+          exitSkinPreview();
+          if (!confirm('确定花费积分兑换「' + label + '」吗？')) return;
+          try {
+            var r = await WF.api('/api/shop/buy', { method: 'POST', body: { code: code } });
+            alert('兑换成功！剩余 ' + (r.points || 0) + ' 积分');
+            loadPoints();
+          } catch (e) { alert(e.message); }
+        }
+        body.querySelectorAll('[data-buyskin]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            var code = b.getAttribute('data-buyskin');
+            var nm = ((byCode[code] || {}).name) || '皮肤';
+            buyItem(code, nm);
+          });
+        });
+        body.querySelectorAll('[data-buypet]').forEach(function (b) {
+          b.addEventListener('click', function () {
+            var code = b.getAttribute('data-buypet');
+            var nm = ((byCode[code] || {}).name) || '宠物';
+            buyItem(code, nm);
+          });
+        });
+        body.querySelectorAll('[data-useskin]').forEach(function (b) {
+          b.addEventListener('click', async function () {
+            var key = b.getAttribute('data-useskin');
+            try {
+              await WF.api('/api/me/skin', { method: 'POST', body: { skin: key } });
+              exitSkinPreview();
+              applyThemeLocal(key);
+              alert('已切换皮肤：' + SKIN_META[key].name);
+              loadPoints();
+            } catch (e) { alert(e.message); }
+          });
+        });
+        body.querySelectorAll('[data-usepet]').forEach(function (b) {
+          b.addEventListener('click', async function () {
+            var key = b.getAttribute('data-usepet');
+            try {
+              await WF.api('/api/me/pet', { method: 'POST', body: { pet: key } });
+              try { localStorage.setItem('wf_pet_kind_v1', key); } catch (e) {}
+              alert('已切换宠物：' + PET_META[key].name + '，页面将刷新');
+              location.reload();
+            } catch (e) { alert(e.message); }
+          });
+        });
+
+        var sb = document.getElementById('signBtn');
+        if (sb) sb.addEventListener('click', async function () {
+          sb.disabled = true;
+          try {
+            var res = await WF.api('/api/me/signin', { method: 'POST' });
+            alert('签到成功！获得 ' + res.reward + ' 积分，已连续签到 ' + res.streak + ' 天');
+            loadPoints();
+          } catch (e) { alert(e.message); sb.disabled = false; }
+        });
+        var ab = document.getElementById('titleApplyBtn');
+        if (ab) ab.addEventListener('click', async function () {
+          var inp = document.getElementById('titleInput');
+          var t = (inp.value || '').trim();
+          if (!t) { alert('请先输入想申请的称号'); return; }
+          if (!confirm('确定花费 ' + (cfg.titleCost || 0) + ' 积分申请称号「' + t + '」吗？\n提交后需要管理员审核。')) return;
+          ab.disabled = true;
+          try {
+            var r = await WF.api('/api/me/title-request', { method: 'POST', body: { title: t } });
+            alert(r.message || '已提交申请，等待管理员审核');
+            loadPoints();
+          } catch (e) { alert(e.message); ab.disabled = false; }
+        });
+        loadLogs();
+      }
+
+      async function loadLogs() {
+        var el = document.getElementById('pointLogs');
+        if (!el) return;
+        try {
+          var d = await WF.api('/api/me/point-logs');
+          var list = d.list || [];
+          if (!list.length) { el.innerHTML = '<div class="snapshot" style="padding:6px 0">还没有积分记录，签到试试吧～</div>'; return; }
+          el.innerHTML = list.map(function (l) {
+            var pos = (l.delta || 0) >= 0;
+            return '<div class="admin-row"><div class="grow"><b>' + WF.esc(l.reason) + '</b><div class="snapshot">' + WF.esc(WF.fmtTime(l.created_at)) + '</div></div>' +
+              '<div class="ops"><b style="color:' + (pos ? 'var(--ok)' : 'var(--danger)') + '">' + (pos ? '+' : '') + (l.delta || 0) + '</b></div></div>';
+          }).join('');
+        } catch (e) { el.innerHTML = '<div class="snapshot">' + WF.esc(e.message) + '</div>'; }
+      }
+
+      async function loadPoints() {
+        try {
+          var both = await Promise.all([WF.api('/api/me/points'), WF.api('/api/shop/items')]);
+          var d = both[0], shop = both[1];
+          if (d.config && d.config.intro) document.getElementById('pointsIntro').textContent = d.config.intro;
+          render(d, shop);
+        } catch (e) {
+          if (e.status === 401) {
+            body.innerHTML = '<div class="empty">登录后才能签到、攒积分、申请称号哦～<br><br><a class="btn primary" href="login.html?next=' + encodeURIComponent('points.html') + '">去登录 / 注册</a></div>';
+          } else {
+            body.innerHTML = '<div class="empty">' + WF.esc(e.message) + '</div>';
+          }
+        }
+      }
+
+      (async function () {
+        var me = await WF.getMe(true);
+        if (!me || !me.user) {
+          body.innerHTML = '<div class="empty">登录后才能签到、攒积分、申请称号哦～<br><br><a class="btn primary" href="login.html?next=' + encodeURIComponent('points.html') + '">去登录 / 注册</a></div>';
+          return;
+        }
+        loadPoints();
+      })();
+    })();
+  </script>
+  <script defer src="pet.js"></script>
+</body>
+</html>

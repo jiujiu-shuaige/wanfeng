@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>管理后台 · 晚风仍在</title>
   <link rel="stylesheet" href="style.css">
-  <script>try{if(localStorage.getItem('wf_theme')==='dark')document.documentElement.setAttribute('data-theme','dark');}catch(e){}</script>
+  <script>try{var t=localStorage.getItem('wf_theme');if(t&&t!=='light')document.documentElement.setAttribute('data-theme',t);}catch(e){}</script>
 </head>
 <body>
   <div class="topbar">
@@ -87,6 +87,12 @@
       </div>
 
       <div class="admin-box collapsed">
+        <h3>🏅 称号申请审核</h3>
+        <div class="snapshot" style="margin-bottom:8px">用户用积分申请的自定义称号，审核通过后立即生效并扣分；驳回会按配置退还积分。</div>
+        <div id="titleReqList"><div class="loading" style="padding:10px 0">加载中…</div></div>
+      </div>
+
+      <div class="admin-box collapsed">
         <h3>📮 投诉与举报</h3>
         <div class="snapshot" style="margin-bottom:8px">来自「投诉与举报中心」的侵权 / 违法不良信息 / 隐私泄露举报（无需登录也能提交，已做验证码和限流）。</div>
         <div id="complaintList"><div class="loading" style="padding:10px 0">加载中…</div></div>
@@ -160,6 +166,7 @@
       var consentListEl = document.getElementById('consentList');
       var complaintListEl = document.getElementById('complaintList');
       var secLogListEl = document.getElementById('secLogList');
+      var titleReqListEl = document.getElementById('titleReqList');
       var usersEl = document.getElementById('users');
       var userDetailEl = document.getElementById('userDetail');
       var replyBox = document.getElementById('replyBox');
@@ -325,6 +332,24 @@
           await loadTags();
         } catch (e) { tagMsgEl.textContent = e.message; tagMsgEl.className = 'form-msg err'; }
       });
+
+      async function loadTitleReqs() {
+        if (!titleReqListEl) return;
+        try {
+          var data = await adminApi('/api/admin/title-requests');
+          var list = data.list || [];
+          if (!list.length) { titleReqListEl.innerHTML = '<div class="snapshot" style="padding:8px 0">暂时没有称号申请。</div>'; return; }
+          var ST = { pending: '待审核', approved: '已通过', rejected: '已驳回' };
+          titleReqListEl.innerHTML = list.map(function (r) {
+            var u = r.username || ('#' + r.user_id);
+            var st = r.status === 'approved' ? 'visible' : (r.status === 'rejected' ? 'deleted' : 'pending');
+            return '<div class="admin-row"><div class="grow"><b>#' + r.id + ' 「' + WF.esc(r.title) + '」</b> <span class="st ' + st + '">' + (ST[r.status] || r.status) + '</span>' +
+              '<div class="snapshot">申请人：' + WF.esc(u) + (r.nickname ? '（' + WF.esc(r.nickname) + '）' : '') + ' · 花费 ' + (r.cost || 0) + ' 积分 · 当前称号：' + (r.current_title ? WF.esc(r.current_title) : '无') + ' · ' + WF.esc(WF.fmtTime(r.created_at)) + '</div>' +
+              (r.reason ? '<div class="snapshot">原因：' + WF.esc(r.reason) + '</div>' : '') + '</div>' +
+              '<div class="ops">' + (r.status === 'pending' ? '<button class="btn small primary" data-act="approveTitle" data-id="' + r.id + '">通过</button><button class="btn small danger" data-act="rejectTitle" data-id="' + r.id + '">驳回</button>' : '') + '</div></div>';
+          }).join('');
+        } catch (e) { titleReqListEl.innerHTML = '<div class="snapshot">' + WF.esc(e.message) + '</div>'; }
+      }
 
       async function loadComplaints() {
         if (!complaintListEl) return;
@@ -648,7 +673,7 @@
       }
 
       async function refreshAll() {
-        await Promise.all([loadSettings(), loadBans(), loadUsers(), loadPolls(), loadTags(), loadConsents(), loadComplaints(), loadSecLogs(), loadReports(), loadThreads()]);
+        await Promise.all([loadSettings(), loadBans(), loadUsers(), loadPolls(), loadTags(), loadConsents(), loadTitleReqs(), loadComplaints(), loadSecLogs(), loadReports(), loadThreads()]);
         if (openThreadId) await loadReplies(openThreadId);
       }
 
@@ -733,6 +758,19 @@
             await viewChatLog(btn.getAttribute('data-cid'));
           } else if (act === 'complaintHandled') {
             await adminApi('/api/admin/complaint/' + btn.getAttribute('data-id') + '/handled', 'POST');
+            await refreshAll();
+          } else if (act === 'approveTitle') {
+            var apId = btn.getAttribute('data-id');
+            if (!confirm('确定通过这条称号申请吗？通过后会立即设置用户的称号。')) return;
+            await adminApi('/api/admin/title-request/' + apId + '/approve', 'POST', {});
+            alert('已通过');
+            await refreshAll();
+          } else if (act === 'rejectTitle') {
+            var rjId = btn.getAttribute('data-id');
+            var rjReason = prompt('驳回原因（选填，会显示给用户；被驳回会退还积分）：', '');
+            if (rjReason === null) return;
+            await adminApi('/api/admin/title-request/' + rjId + '/reject', 'POST', { reason: rjReason });
+            alert('已驳回');
             await refreshAll();
           } else if (act === 'purge') {
             if (!confirm('⚠️ 彻底删除后无法恢复！\n帖子、回复、图片、投票、点赞、举报记录都会被永久删除。\n确定继续吗？')) return;

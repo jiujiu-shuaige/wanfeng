@@ -74,9 +74,10 @@
         { id: 15, kind: 'skin', code: 'skin_gold', name: '香槟金', description: '低调香槟金', price: 333, enabled: 1, sort: 18 }
       ],
       userItems: [],
+      giftPacks: [],
       tags: ['闲聊', '悄悄话', '感谢', '祝福', '寻物', '点歌', '学习', '投票'],
       settings: { review_mode: 'on' },
-      seq: { thread: 4, reply: 6, report: 1, ban: 1, user: 1, poll: 1, pollOpt: 1, message: 1, notification: 1, consent: 1, pointLog: 1, titleReq: 1 }
+      seq: { thread: 4, reply: 6, report: 1, ban: 1, user: 1, poll: 1, pollOpt: 1, message: 1, notification: 1, consent: 1, pointLog: 1, titleReq: 1, gift: 1 }
     };
   }
 
@@ -108,7 +109,7 @@
       if (raw) {
         var db = JSON.parse(raw);
         if (db && db.threads && db.replies && db.seq) {
-          ['favorites', 'blocks', 'messages', 'chatConsents', 'notifications', 'follows', 'complaints', 'securityLogs', 'signins', 'pointLogs', 'titleRequests', 'shopItems', 'userItems'].forEach(function (k) { if (!db[k]) db[k] = []; });
+          ['favorites', 'blocks', 'messages', 'chatConsents', 'notifications', 'follows', 'complaints', 'securityLogs', 'signins', 'pointLogs', 'titleRequests', 'shopItems', 'userItems', 'giftPacks'].forEach(function (k) { if (!db[k]) db[k] = []; });
           if (db.seq.message === undefined) db.seq.message = 1;
           if (db.seq.notification === undefined) db.seq.notification = 1;
           if (db.seq.consent === undefined) db.seq.consent = 1;
@@ -185,7 +186,7 @@
     var o = opts || {};
     db.notifications.push({
       id: db.seq.notification++, user_id: userId, type: type, from_user_id: o.from_user_id || null,
-      thread_id: o.thread_id || null, reply_id: o.reply_id || null, text: String(o.text || '').slice(0, 200),
+      thread_id: o.thread_id || null, reply_id: o.reply_id || null, gift_id: o.gift_id || null, text: String(o.text || '').slice(0, 200),
       read_at: null, created_at: nowIso()
     });
   }
@@ -894,7 +895,7 @@
       var nfFilter = clean(url.searchParams.get('filter'));
       var nfList = (db.notifications || []).filter(function (n) { return n.user_id === nfMe.id && (!nfFilter || nfFilter === 'all' || n.type === nfFilter); }).slice().sort(function (a, b) { return b.id - a.id; }).map(function (n) {
         var fu = n.from_user_id ? (db.users || []).find(function (x) { return x.id === n.from_user_id; }) : null;
-        return { id: n.id, type: n.type, from_user_id: n.from_user_id, thread_id: n.thread_id, reply_id: n.reply_id, text: n.text, read_at: n.read_at, created_at: n.created_at, from_username: fu ? fu.username : '', from_nickname: fu ? (fu.nickname || '') : '', from_avatar: fu ? (fu.avatar || '') : '' };
+        return { id: n.id, type: n.type, from_user_id: n.from_user_id, thread_id: n.thread_id, reply_id: n.reply_id, gift_id: n.gift_id || null, text: n.text, read_at: n.read_at, created_at: n.created_at, from_username: fu ? fu.username : '', from_nickname: fu ? (fu.nickname || '') : '', from_avatar: fu ? (fu.avatar || '') : '' };
       });
       return { list: nfList };
     }
@@ -1069,7 +1070,127 @@
       return { ok: true, id: cid };
     }
 
+    // ---------- 我的礼包 / 兑换码（演示） ----------
+    function demoGrantGift(db, gift, userId) {
+      var gotItem = null, note = '';
+      var u = (db.users || []).find(function (x) { return x.id === userId; });
+      if (!u) return { gotItem: null, note: '' };
+      if (gift.points > 0) {
+        u.points = (u.points || 0) + gift.points;
+        db.pointLogs.push({ id: db.seq.pointLog++, user_id: userId, delta: gift.points, reason: '礼包「' + (gift.title || '礼包') + '」', created_at: nowIso() });
+      }
+      if (gift.item_id) {
+        var it = (db.shopItems || []).find(function (x) { return x.id === gift.item_id; });
+        if (it) {
+          var own = (db.userItems || []).some(function (ui) { return ui.user_id === userId && ui.item_id === it.id; });
+          if (!own) { db.userItems.push({ user_id: userId, item_id: it.id, acquired_at: nowIso() }); gotItem = it; }
+          else note = '（已拥有「' + it.name + '」，未重复发放）';
+        }
+      }
+      return { gotItem: gotItem, note: note };
+    }
+    if (method === 'GET' && p === '/api/me/gifts') {
+      var gmU = currentUser(db, opt);
+      if (!gmU) fail('未登录', 401);
+      var gmList = (db.giftPacks || []).filter(function (g) { return g.user_id === gmU.id && g.status === 'pending'; }).sort(function (a, b) { return b.id - a.id; }).map(function (g) {
+        var it = g.item_id ? (db.shopItems || []).find(function (x) { return x.id === g.item_id; }) : null;
+        return { id: g.id, title: g.title, points: g.points, status: g.status, created_at: g.created_at, item_name: it ? it.name : '', item_kind: it ? it.kind : '', item_code: it ? it.code : '' };
+      });
+      return { list: gmList };
+    }
+    var gclD = p.match(/^\/api\/me\/gifts\/(\d+)\/claim$/);
+    if (method === 'POST' && gclD) {
+      var gcMe = currentUser(db, opt);
+      if (!gcMe) fail('请先登录再领取', 401);
+      var gcId = parseInt(gclD[1], 10);
+      var gcGift = (db.giftPacks || []).find(function (g) { return g.id === gcId && g.user_id === gcMe.id; });
+      if (!gcGift) fail('礼包不存在', 404);
+      if (gcGift.status !== 'pending') fail('这个礼包已经领取过了', 409);
+      gcGift.status = 'claimed'; gcGift.claimed_at = nowIso();
+      var gcRes = demoGrantGift(db, gcGift, gcMe.id);
+      (db.notifications || []).forEach(function (n) { if (n.user_id === gcMe.id && n.gift_id === gcId && !n.read_at) n.read_at = nowIso(); });
+      save(db);
+      return { ok: true, title: gcGift.title, points: gcMe.points || 0, got_item: gcRes.gotItem ? gcRes.gotItem.name : '', note: gcRes.note };
+    }
+    if (method === 'POST' && p === '/api/me/gifts/redeem') {
+      var grMe = currentUser(db, opt);
+      if (!grMe) fail('请先登录再兑换', 401);
+      var grCode = clean(body.code).toUpperCase().replace(/\s+/g, '');
+      if (!grCode) fail('请输入兑换码', 400);
+      var grGift = (db.giftPacks || []).find(function (g) { return g.code === grCode && !g.user_id; });
+      if (!grGift) fail('兑换码不存在，请检查有没有输错', 404);
+      if (grGift.status !== 'unused') fail('这个兑换码已经被使用过了', 409);
+      if (grGift.item_id && (db.userItems || []).some(function (ui) { return ui.user_id === grMe.id && ui.item_id === grGift.item_id; })) fail('你已经拥有礼包中的商品了，无需重复兑换（未消耗兑换码）', 400);
+      grGift.status = 'used'; grGift.used_by = grMe.id; grGift.claimed_at = nowIso();
+      var grRes = demoGrantGift(db, grGift, grMe.id);
+      save(db);
+      return { ok: true, title: grGift.title, points: grMe.points || 0, got_item: grRes.gotItem ? grRes.gotItem.name : '', note: grRes.note };
+    }
+
     if (p.indexOf('/api/admin/') === 0) checkAdmin(db, opt);
+
+    // ---------- 管理员礼包 / 调价（演示） ----------
+    if (method === 'GET' && p === '/api/admin/gifts') {
+      var agList = (db.giftPacks || []).slice().sort(function (a, b) { return b.id - a.id; }).map(function (g) {
+        var tu = g.user_id ? (db.users || []).find(function (x) { return x.id === g.user_id; }) : null;
+        var it = g.item_id ? (db.shopItems || []).find(function (x) { return x.id === g.item_id; }) : null;
+        return Object.assign({}, g, { target_username: tu ? tu.username : '', target_nickname: tu ? (tu.nickname || '') : '', item_name: it ? it.name : '', item_kind: it ? it.kind : '' });
+      });
+      return { list: agList };
+    }
+    if (method === 'POST' && p === '/api/admin/gifts/send') {
+      var asTitle = clean(body.title).slice(0, 30) || '礼包';
+      var asPoints = Math.max(0, parseInt(body.points, 10) || 0);
+      if (asPoints > 1000000) fail('积分太多啦', 400);
+      var asItem = clean(body.itemCode) ? (db.shopItems || []).find(function (x) { return x.code === clean(body.itemCode); }) : null;
+      if (clean(body.itemCode) && !asItem) fail('附加商品不存在', 400);
+      if (asPoints <= 0 && !asItem) fail('礼包至少要包含积分或一件商品', 400);
+      var asName = clean(body.username).replace(/\s+/g, '');
+      var asTarget = asName ? (db.users || []).find(function (x) { return x.username === asName; }) : null;
+      if (!asTarget) fail('找不到用户「' + asName + '」', 404);
+      var asParts = []; if (asPoints > 0) asParts.push(asPoints + ' 积分'); if (asItem) asParts.push('「' + asItem.name + '」');
+      var asGift = { id: db.seq.gift++, title: asTitle, points: asPoints, item_id: asItem ? asItem.id : null, code: null, user_id: asTarget.id, status: 'pending', created_at: nowIso(), claimed_at: null, used_by: null, created_by: null };
+      if (!db.giftPacks) db.giftPacks = [];
+      db.giftPacks.push(asGift);
+      addDemoNotif(db, asTarget.id, 'gift', { gift_id: asGift.id, text: '🎁 管理员送你礼包「' + asTitle + '」：' + asParts.join(' + ') + '，点我领取' });
+      demoLog(db, opt, 'gift_send', 'gift#' + asGift.id + ' -> ' + asTarget.username + ' ' + asParts.join('+'));
+      save(db);
+      return { ok: true, id: asGift.id };
+    }
+    if (method === 'POST' && p === '/api/admin/gifts/codes') {
+      var acTitle = clean(body.title).slice(0, 30) || '礼包';
+      var acPoints = Math.max(0, parseInt(body.points, 10) || 0);
+      var acCount = Math.min(50, Math.max(1, parseInt(body.count, 10) || 1));
+      var acItem = clean(body.itemCode) ? (db.shopItems || []).find(function (x) { return x.code === clean(body.itemCode); }) : null;
+      if (clean(body.itemCode) && !acItem) fail('附加商品不存在', 400);
+      if (acPoints <= 0 && !acItem) fail('礼包至少要包含积分或一件商品', 400);
+      var acCodes = [];
+      function demoRandCode() {
+        var chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', s = '';
+        for (var i = 0; i < 8; i++) s += chars[Math.floor(Math.random() * chars.length)];
+        return 'WF-' + s.slice(0, 4) + '-' + s.slice(4);
+      }
+      for (var ci = 0; ci < acCount; ci++) {
+        var codeV = demoRandCode();
+        while ((db.giftPacks || []).some(function (g) { return g.code === codeV; })) codeV = demoRandCode();
+        db.giftPacks.push({ id: db.seq.gift++, title: acTitle, points: acPoints, item_id: acItem ? acItem.id : null, code: codeV, user_id: null, status: 'unused', created_at: nowIso(), claimed_at: null, used_by: null, created_by: null });
+        acCodes.push(codeV);
+      }
+      demoLog(db, opt, 'gift_codes', 'count=' + acCodes.length + ' points=' + acPoints);
+      save(db);
+      return { ok: true, codes: acCodes };
+    }
+    if (method === 'POST' && p === '/api/admin/shop/price') {
+      var apCode = clean(body.code).slice(0, 40);
+      var apPrice = parseInt(body.price, 10);
+      if (!apCode || !isFinite(apPrice) || apPrice < 0 || apPrice > 1000000) fail('价格要填 0～1000000 的整数', 400);
+      var apItem = (db.shopItems || []).find(function (x) { return x.code === apCode; });
+      if (!apItem) fail('商品不存在', 404);
+      var oldP = apItem.price; apItem.price = apPrice;
+      demoLog(db, opt, 'shop_price', apCode + ' ' + oldP + ' -> ' + apPrice);
+      save(db);
+      return { ok: true, code: apCode, price: apPrice };
+    }
 
     if (method === 'GET' && p === '/api/admin/title-requests') {
       var trl = (db.titleRequests || []).slice().sort(function (a, b) {

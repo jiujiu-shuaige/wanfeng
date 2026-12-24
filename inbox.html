@@ -38,6 +38,7 @@
           <button type="button" class="chip active" data-f="all">全部</button>
           <button type="button" class="chip" data-f="reply">回复我的</button>
           <button type="button" class="chip" data-f="message">私聊</button>
+          <button type="button" class="chip" data-f="gift">礼包</button>
           <button type="button" class="chip" data-f="system">系统</button>
         </div>
         <button type="button" class="btn small" id="readAllBtn">全部标为已读</button>
@@ -88,7 +89,7 @@
         if (b) switchTab(b.getAttribute('data-tab'));
       });
 
-      function notifIcon(t) { return t === 'reply' ? '💬' : t === 'message' ? '✉️' : '📢'; }
+      function notifIcon(t) { return t === 'reply' ? '💬' : t === 'message' ? '✉️' : t === 'gift' ? '🎁' : '📢'; }
 
       async function loadNotifs() {
         var el = document.getElementById('notifList');
@@ -103,7 +104,7 @@
           list.forEach(function (n) {
             var row = document.createElement('div');
             row.className = 'notif-row' + (n.read_at ? '' : ' unread');
-            var fromName = n.from_nickname || n.from_username || (n.type === 'system' ? '系统' : '无主');
+            var fromName = n.from_nickname || n.from_username || (n.type === 'system' ? '系统' : n.type === 'gift' ? '礼包' : '无主');
             var initial = (fromName || '?').slice(0, 1).toUpperCase();
             var avatar = n.from_avatar
               ? '<span class="avatar has-img notif-avatar"><img src="' + WF.esc(n.from_avatar) + '" alt=""></span>'
@@ -112,6 +113,16 @@
               '<div class="grow"><div class="notif-text">' + WF.esc(n.text) + '</div>' +
               '<div class="snapshot">' + WF.esc(WF.fmtTime(n.created_at)) + (n.read_at ? '' : ' · <b class="unread-dot">未读</b>') + '</div></div>';
             row.addEventListener('click', async function () {
+              if (n.type === 'gift' && n.gift_id) {
+                if (!confirm('确定领取「' + n.text.replace(/^🎁\s*/, '') + '」吗？')) return;
+                try {
+                  var gr = await WF.api('/api/me/gifts/' + n.gift_id + '/claim', { method: 'POST' });
+                  alert('🎉 领取成功！获得 ' + (gr.title || '礼包') + (gr.got_item ? '（' + gr.got_item + '）' : '') + (gr.note || '') + '\n当前积分：' + (gr.points || 0));
+                  loadNotifs();
+                  WF.refreshInboxBadge();
+                } catch (e) { alert(e.message); loadNotifs(); }
+                return;
+              }
               try { await WF.api('/api/me/notifications/read', { method: 'POST', body: { id: n.id } }); } catch (e) {}
               row.classList.remove('unread');
               WF.refreshInboxBadge();

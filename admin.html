@@ -87,6 +87,36 @@
       </div>
 
       <div class="admin-box collapsed">
+        <h3>🎁 礼包发放</h3>
+        <div class="snapshot" style="margin-bottom:8px">礼包可以包含积分和/或一件商品（皮肤/宠物）。两种发放方式：<b>发送到站内信箱</b>（指定用户名，对方在「消息」里点一下领取）或<b>生成兑换码</b>（发给同学，在「积分中心 → 我的礼包」输入兑换）。</div>
+        <div class="row">
+          <div><label for="giftTitle">礼包标题</label><input type="text" id="giftTitle" maxlength="30" placeholder="例如：期末加油礼包"></div>
+          <div><label for="giftPoints">积分数量 <span class="opt">（0 = 只发商品）</span></label><input type="number" id="giftPoints" min="0" max="1000000" value="100"></div>
+        </div>
+        <label for="giftItem">附加商品 <span class="opt">（选填，一件皮肤或宠物）</span></label>
+        <select id="giftItem"><option value="">不发商品</option></select>
+        <div class="row" style="margin-top:10px">
+          <div>
+            <label for="giftUser">发给指定用户（用户名）</label>
+            <div class="tag-add-row"><input type="text" id="giftUser" placeholder="对方的用户名"><button type="button" class="btn primary small" id="giftSendBtn">发送到信箱</button></div>
+          </div>
+          <div>
+            <label for="giftCount">生成兑换码（1～50 个）</label>
+            <div class="tag-add-row"><input type="number" id="giftCount" min="1" max="50" value="1"><button type="button" class="btn small" id="giftCodesBtn">生成兑换码</button></div>
+          </div>
+        </div>
+        <div id="giftCodesOut" class="gift-codes-out" hidden></div>
+        <div class="snapshot" style="margin:12px 0 4px"><b>最近礼包记录</b>（最多显示 100 条）</div>
+        <div id="giftList"><div class="loading" style="padding:8px 0">加载中…</div></div>
+      </div>
+
+      <div class="admin-box collapsed">
+        <h3>🛍️ 商品调价</h3>
+        <div class="snapshot" style="margin-bottom:8px">直接修改皮肤 / 宠物的兑换价格（积分），保存后立即生效。</div>
+        <div id="shopPriceList"><div class="loading" style="padding:8px 0">加载中…</div></div>
+      </div>
+
+      <div class="admin-box collapsed">
         <h3>🏅 称号申请审核</h3>
         <div class="snapshot" style="margin-bottom:8px">用户用积分申请的自定义称号，审核通过后立即生效并扣分；驳回会按配置退还积分。</div>
         <div id="titleReqList"><div class="loading" style="padding:10px 0">加载中…</div></div>
@@ -167,6 +197,8 @@
       var complaintListEl = document.getElementById('complaintList');
       var secLogListEl = document.getElementById('secLogList');
       var titleReqListEl = document.getElementById('titleReqList');
+      var giftListEl = document.getElementById('giftList');
+      var shopPriceListEl = document.getElementById('shopPriceList');
       var usersEl = document.getElementById('users');
       var userDetailEl = document.getElementById('userDetail');
       var replyBox = document.getElementById('replyBox');
@@ -331,6 +363,93 @@
           tagMsgEl.textContent = '已添加'; tagMsgEl.className = 'form-msg ok';
           await loadTags();
         } catch (e) { tagMsgEl.textContent = e.message; tagMsgEl.className = 'form-msg err'; }
+      });
+
+      async function loadShopPriceAdmin() {
+        try {
+          var data = await adminApi('/api/shop/items');
+          var items = data.items || [];
+          var sel = document.getElementById('giftItem');
+          if (sel) {
+            var cur = sel.value;
+            sel.innerHTML = '<option value="">不发商品</option>' + items.map(function (it) {
+              return '<option value="' + WF.esc(it.code) + '">' + (it.kind === 'pet' ? '🐾 宠物：' : '🎨 皮肤：') + WF.esc(it.name) + '</option>';
+            }).join('');
+            sel.value = cur || '';
+          }
+          if (!shopPriceListEl) return;
+          if (!items.length) { shopPriceListEl.innerHTML = '<div class="snapshot">还没有商品</div>'; return; }
+          shopPriceListEl.innerHTML = items.map(function (it) {
+            return '<div class="admin-row"><div class="grow"><b>' + (it.kind === 'pet' ? '🐾 ' : '🎨 ') + WF.esc(it.name) + '</b> <span class="snapshot">' + WF.esc(it.code) + '</span></div>' +
+              '<div class="ops"><input type="number" class="price-input" min="0" max="1000000" value="' + (it.price || 0) + '" data-priceinput="' + WF.esc(it.code) + '" aria-label="价格"><button type="button" class="btn small primary" data-saveprice="' + WF.esc(it.code) + '">保存</button></div></div>';
+          }).join('');
+          shopPriceListEl.querySelectorAll('[data-saveprice]').forEach(function (b) {
+            b.addEventListener('click', async function () {
+              var code = b.getAttribute('data-saveprice');
+              var inp = shopPriceListEl.querySelector('[data-priceinput="' + code + '"]');
+              var price = parseInt(inp.value, 10);
+              if (isNaN(price) || price < 0) { alert('价格要填非负整数'); return; }
+              try {
+                await adminApi('/api/admin/shop/price', 'POST', { code: code, price: price });
+                alert('已更新价格');
+                await refreshAll();
+              } catch (e) { alert(e.message); }
+            });
+          });
+        } catch (e) { if (shopPriceListEl) shopPriceListEl.innerHTML = '<div class="snapshot">' + WF.esc(e.message) + '</div>'; }
+      }
+
+      async function loadGiftsAdmin() {
+        if (!giftListEl) return;
+        try {
+          var data = await adminApi('/api/admin/gifts');
+          var list = data.list || [];
+          if (!list.length) { giftListEl.innerHTML = '<div class="snapshot" style="padding:6px 0">还没有发放记录。</div>'; return; }
+          var ST = { pending: '待领取', claimed: '已领取', unused: '未使用', used: '已使用' };
+          giftListEl.innerHTML = list.map(function (g) {
+            var st = g.status === 'pending' || g.status === 'unused' ? 'pending' : 'visible';
+            var content = [];
+            if (g.points > 0) content.push(g.points + ' 积分');
+            if (g.item_name) content.push((g.item_kind === 'pet' ? '宠物' : '皮肤') + '「' + g.item_name + '」');
+            var who = g.code ? ('兑换码 <b>' + WF.esc(g.code) + '</b>') : ('发给 ' + WF.esc(g.target_username || ('#' + g.user_id)));
+            return '<div class="admin-row"><div class="grow"><b>#' + g.id + ' ' + WF.esc(g.title) + '</b> <span class="st ' + st + '">' + (ST[g.status] || g.status) + '</span>' +
+              '<div class="snapshot">' + who + ' · ' + WF.esc(content.join(' + ')) + ' · ' + WF.esc(WF.fmtTime(g.created_at)) + (g.claimed_at ? ' · 领取/使用于 ' + WF.esc(WF.fmtTime(g.claimed_at)) : '') + '</div></div></div>';
+          }).join('');
+        } catch (e) { giftListEl.innerHTML = '<div class="snapshot">' + WF.esc(e.message) + '</div>'; }
+      }
+
+      function giftPayload() {
+        var title = (document.getElementById('giftTitle').value || '').trim() || '礼包';
+        var points = parseInt(document.getElementById('giftPoints').value, 10) || 0;
+        var itemCode = document.getElementById('giftItem').value || '';
+        if (points <= 0 && !itemCode) { alert('礼包至少要包含积分或一件商品'); return null; }
+        return { title: title, points: points, itemCode: itemCode };
+      }
+      document.getElementById('giftSendBtn').addEventListener('click', async function () {
+        var p = giftPayload(); if (!p) return;
+        var username = (document.getElementById('giftUser').value || '').trim();
+        if (!username) { alert('请填写要发送的用户名'); return; }
+        p.username = username;
+        if (!confirm('确定把礼包「' + p.title + '」发送给用户「' + username + '」吗？')) return;
+        try {
+          await adminApi('/api/admin/gifts/send', 'POST', p);
+          alert('已发送到对方站内信箱');
+          document.getElementById('giftUser').value = '';
+          await refreshAll();
+        } catch (e) { alert(e.message); }
+      });
+      document.getElementById('giftCodesBtn').addEventListener('click', async function () {
+        var p = giftPayload(); if (!p) return;
+        p.count = Math.min(50, Math.max(1, parseInt(document.getElementById('giftCount').value, 10) || 1));
+        try {
+          var res = await adminApi('/api/admin/gifts/codes', 'POST', p);
+          var out = document.getElementById('giftCodesOut');
+          out.hidden = false;
+          out.innerHTML = '<div class="snapshot" style="margin-bottom:4px">已生成 ' + res.codes.length + ' 个兑换码（点一下可全选复制）：</div><textarea readonly rows="' + Math.min(8, res.codes.length) + '" id="giftCodesText">' + WF.esc(res.codes.join('\n')) + '</textarea>';
+          var ta = document.getElementById('giftCodesText');
+          ta.addEventListener('click', function () { ta.select(); });
+          await refreshAll();
+        } catch (e) { alert(e.message); }
       });
 
       async function loadTitleReqs() {
@@ -673,7 +792,7 @@
       }
 
       async function refreshAll() {
-        await Promise.all([loadSettings(), loadBans(), loadUsers(), loadPolls(), loadTags(), loadConsents(), loadTitleReqs(), loadComplaints(), loadSecLogs(), loadReports(), loadThreads()]);
+        await Promise.all([loadSettings(), loadBans(), loadUsers(), loadPolls(), loadTags(), loadConsents(), loadTitleReqs(), loadGiftsAdmin(), loadShopPriceAdmin(), loadComplaints(), loadSecLogs(), loadReports(), loadThreads()]);
         if (openThreadId) await loadReplies(openThreadId);
       }
 

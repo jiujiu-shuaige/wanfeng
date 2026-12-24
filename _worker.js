@@ -22,6 +22,36 @@ const POINTS_CFG = {
   shopPrices: { skinNight: 0, skinSakura: 333, skinMint: 333, skinSea: 333, pet: 100 }
 };
 
+// 运行时读取积分配置（后台可改，存 settings.points_cfg；没改过则用上面的默认值）
+async function getPointsCfg(env) {
+  const def = Object.assign({}, POINTS_CFG);
+  try {
+    const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'points_cfg'").first();
+    if (!row || !row.value) return def;
+    const o = JSON.parse(row.value);
+    function num(v, min, max, dv) {
+      const n = Number(v);
+      if (!isFinite(n)) return dv;
+      return Math.min(max, Math.max(min, Math.round(n)));
+    }
+    return {
+      signBase: num(o.signBase, 0, 100000, def.signBase),
+      signStreakStep: num(o.signStreakStep, 0, 100000, def.signStreakStep),
+      signStreakMax: num(o.signStreakMax, 0, 100000, def.signStreakMax),
+      newUserPoints: num(o.newUserPoints, 0, 1000000, def.newUserPoints),
+      signDailyCap: num(o.signDailyCap, 0, 1000000, def.signDailyCap),
+      titleCost: num(o.titleCost, 0, 1000000, def.titleCost),
+      titleMin: num(o.titleMin, 1, 20, def.titleMin),
+      titleMax: num(o.titleMax, 1, 30, def.titleMax),
+      titleCooldownDays: num(o.titleCooldownDays, 0, 3650, def.titleCooldownDays),
+      titleRefundOnReject: o.titleRefundOnReject === undefined ? def.titleRefundOnReject : !!o.titleRefundOnReject,
+      adminPoints: num(o.adminPoints, 0, 10000000, def.adminPoints),
+      intro: String(o.intro == null ? def.intro : o.intro).slice(0, 100),
+      shopPrices: def.shopPrices
+    };
+  } catch (e) { return def; }
+}
+
 function cnDate(offsetDays) {
   const d = new Date(Date.now() + 8 * 3600000 + (offsetDays || 0) * 86400000);
   return d.toISOString().slice(0, 10);
@@ -540,8 +570,9 @@ const api = {
         if (exist) return json({ error: '这个用户名已经有人用了，换一个' }, 409, h);
         const salt = bytesToHex(crypto.getRandomValues(new Uint8Array(16)));
         const hash = await pbkdf2Hash(password, salt);
+        const regCfg = await getPointsCfg(env);
         const res = await env.DB.prepare('INSERT INTO users (username, password_hash, password_salt, points, created_at) VALUES (?, ?, ?, ?, ?)')
-          .bind(username, hash, salt, POINTS_CFG.newUserPoints || 0, now).run();
+          .bind(username, hash, salt, regCfg.newUserPoints || 0, now).run();
         const userId = res.meta.last_row_id;
         const dev = getDevice(request, iph);
         const token = await createSession(env, userId, dev.id, dev.label);
@@ -976,16 +1007,16 @@ const api = {
         if (!user) return json({ error: '请先登录' }, 401, h);
         const filter = clean(url.searchParams.get('filter'));
         let rows;
-        if (filter === 'reply' || filter === 'message' || filter === 'system') {
+        if (filter === 'reply' || filter === 'message' || filter === 'system' || filter === 'gift') {
           rows = await env.DB.prepare(
-            `SELECT n.id, n.type, n.from_user_id, n.thread_id, n.reply_id, n.text, n.read_at, n.created_at,
+            `SELECT n.id, n.type, n.from_user_id, n.thread_id, n.reply_id, n.gift_id, n.text, n.read_at, n.created_at,
                     COALESCE(u.username, '') AS from_username, COALESCE(u.nickname, '') AS from_nickname, COALESCE(u.avatar, '') AS from_avatar
              FROM notifications n LEFT JOIN users u ON u.id = n.from_user_id
              WHERE n.user_id = ? AND n.type = ? ORDER BY n.id DESC LIMIT 100`
           ).bind(user.id, filter).all();
         } else {
           rows = await env.DB.prepare(
-            `SELECT n.id, n.type, n.from_user_id, n.thread_id, n.reply_id, n.text, n.read_at, n.created_at,
+            `SELECT n.id, n.type, n.from_user_id, n.thread_id, n.reply_id, n.gift_id, n.text, n.read_at, n.created_at,
                     COALESCE(u.username, '') AS from_username, COALESCE(u.nickname, '') AS from_nickname, COALESCE(u.avatar, '') AS from_avatar
              FROM notifications n LEFT JOIN users u ON u.id = n.from_user_id
              WHERE n.user_id = ? ORDER BY n.id DESC LIMIT 100`
@@ -1078,6 +1109,7 @@ const api = {
       if (request.method === 'GET' && path === '/api/me/points') {
         const user = await getAuthUser(request, env);
         if (!user) return json({ error: '未登录' }, 401, h);
+        const cfg = await getPointsCfg(env);
         const today = cnDate(0), yest = cnDate(-1);
         const ur = await env.DB.prepare('SELECT COALESCE(points, 0) AS points FROM users WHERE id = ?').bind(user.id).first();
         const last = await env.DB.prepare('SELECT sign_date, streak, reward FROM signins WHERE user_id = ? ORDER BY sign_date DESC LIMIT 1').bind(user.id).first();
@@ -1085,8 +1117,8 @@ const api = {
         let streak = 0;
         if (last && (last.sign_date === today || last.sign_date === yest)) streak = last.streak || 1;
         const nextStreak = signedToday ? streak : ((last && last.sign_date === yest) ? streak + 1 : 1);
-        let nextReward = POINTS_CFG.signBase + (nextStreak - 1) * POINTS_CFG.signStreakStep;
-        if (POINTS_CFG.signStreakMax > 0) nextReward = Math.min(POINTS_CFG.signStreakMax, nextReward);
+        let nextReward = cfg.signBase + (nextStreak - 1) * cfg.signStreakStep;
+        if (cfg.signStreakMax > 0) nextReward = Math.min(cfg.signStreakMax, nextReward);
         if (nextReward < 0) nextReward = 0;
         const pending = await env.DB.prepare("SELECT id, title, cost, created_at FROM title_requests WHERE user_id = ? AND status = 'pending' ORDER BY id DESC LIMIT 1").bind(user.id).first();
         const recent = await env.DB.prepare('SELECT id, title, cost, status, reason, created_at, handled_at FROM title_requests WHERE user_id = ? ORDER BY id DESC LIMIT 10').bind(user.id).all();
@@ -1098,9 +1130,9 @@ const api = {
           next_reward: nextReward,
           current_title: user.title || '',
           config: {
-            intro: POINTS_CFG.intro, signBase: POINTS_CFG.signBase, signStreakStep: POINTS_CFG.signStreakStep,
-            signStreakMax: POINTS_CFG.signStreakMax, titleCost: POINTS_CFG.titleCost, titleMin: POINTS_CFG.titleMin, titleMax: POINTS_CFG.titleMax,
-            titleRefundOnReject: POINTS_CFG.titleRefundOnReject
+            intro: cfg.intro, signBase: cfg.signBase, signStreakStep: cfg.signStreakStep,
+            signStreakMax: cfg.signStreakMax, titleCost: cfg.titleCost, titleMin: cfg.titleMin, titleMax: cfg.titleMax,
+            titleRefundOnReject: cfg.titleRefundOnReject
           },
           pending_request: pending || null,
           requests: recent.results || []
@@ -1191,6 +1223,53 @@ const api = {
         const res = await env.DB.prepare('INSERT INTO complaints (type, target, description, contact, ip_hash, status, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)')
           .bind(type, target, description, contact, iph, now).run();
         return json({ ok: true, id: res.meta.last_row_id }, 201, h);
+      }
+
+      // ---------- 我的礼包 / 礼包兑换码 ----------
+      if (request.method === 'GET' && path === '/api/me/gifts') {
+        const user = await getAuthUser(request, env);
+        if (!user) return json({ error: '未登录' }, 401, h);
+        const rows = await env.DB.prepare(
+          `SELECT g.id, g.title, g.points, g.status, g.created_at,
+                  COALESCE(si.name, '') AS item_name, COALESCE(si.kind, '') AS item_kind, COALESCE(si.code, '') AS item_code
+           FROM gift_packs g LEFT JOIN shop_items si ON si.id = g.item_id
+           WHERE g.user_id = ? AND g.status = 'pending' ORDER BY g.id DESC LIMIT 50`
+        ).bind(user.id).all();
+        return json({ list: rows.results || [] }, 200, h);
+      }
+      let gcm = path.match(/^\/api\/me\/gifts\/(\d+)\/claim$/);
+      if (request.method === 'POST' && gcm) {
+        const gid = parseInt(gcm[1], 10);
+        const user = await getAuthUser(request, env);
+        if (!user) return json({ error: '请先登录再领取' }, 401, h);
+        const gift = await env.DB.prepare('SELECT * FROM gift_packs WHERE id = ? AND user_id = ?').bind(gid, user.id).first();
+        if (!gift) return json({ error: '礼包不存在' }, 404, h);
+        if (gift.status !== 'pending') return json({ error: '这个礼包已经领取过了' }, 409, h);
+        const up = await env.DB.prepare("UPDATE gift_packs SET status = 'claimed', claimed_at = ? WHERE id = ? AND status = 'pending'").bind(now, gid).run();
+        if (!up.meta || !up.meta.changes) return json({ error: '这个礼包已经领取过了' }, 409, h);
+        const res = await grantGiftContent(env, gift, user.id, now);
+        await env.DB.prepare('UPDATE notifications SET read_at = ? WHERE user_id = ? AND gift_id = ? AND read_at IS NULL').bind(now, user.id, gid).run();
+        const ur = await env.DB.prepare('SELECT COALESCE(points, 0) AS points FROM users WHERE id = ?').bind(user.id).first();
+        return json({ ok: true, title: gift.title, points: (ur && ur.points) || 0, got_item: res.gotItem ? res.gotItem.name : '', note: res.note }, 200, h);
+      }
+      if (request.method === 'POST' && path === '/api/me/gifts/redeem') {
+        const user = await getAuthUser(request, env);
+        if (!user) return json({ error: '请先登录再兑换' }, 401, h);
+        const body = await readJson(request);
+        const code = clean(body.code).toUpperCase().replace(/\s+/g, '');
+        if (!code) return json({ error: '请输入兑换码' }, 400, h);
+        const gift = await env.DB.prepare('SELECT * FROM gift_packs WHERE code = ? AND user_id IS NULL').bind(code).first();
+        if (!gift) return json({ error: '兑换码不存在，请检查有没有输错' }, 404, h);
+        if (gift.status !== 'unused') return json({ error: '这个兑换码已经被使用过了' }, 409, h);
+        if (gift.item_id) {
+          const own = await env.DB.prepare('SELECT 1 AS x FROM user_items WHERE user_id = ? AND item_id = ?').bind(user.id, gift.item_id).first();
+          if (own) return json({ error: '你已经拥有礼包中的商品了，无需重复兑换（未消耗兑换码）' }, 400, h);
+        }
+        const up = await env.DB.prepare("UPDATE gift_packs SET status = 'used', used_by = ?, claimed_at = ? WHERE id = ? AND status = 'unused'").bind(user.id, now, gift.id).run();
+        if (!up.meta || !up.meta.changes) return json({ error: '这个兑换码已经被使用过了' }, 409, h);
+        const res = await grantGiftContent(env, gift, user.id, now);
+        const ur = await env.DB.prepare('SELECT COALESCE(points, 0) AS points FROM users WHERE id = ?').bind(user.id).first();
+        return json({ ok: true, title: gift.title, points: (ur && ur.points) || 0, got_item: res.gotItem ? res.gotItem.name : '', note: res.note }, 200, h);
       }
 
       // ---------- 管理接口 ----------
@@ -1365,6 +1444,91 @@ const api = {
         return json({ consent: cons, user_a: ua, user_b: ub, messages: msgs.results || [] }, 200, h);
       }
 
+      // ----- 礼包发放 / 兑换码 -----
+      if (request.method === 'GET' && path === '/api/admin/gifts') {
+        const rows = await env.DB.prepare(
+          `SELECT g.id, g.title, g.points, g.item_id, g.code, g.user_id, g.status, g.created_at, g.claimed_at, g.used_by,
+                  COALESCE(u.username, '') AS target_username, COALESCE(u.nickname, '') AS target_nickname,
+                  COALESCE(si.name, '') AS item_name, COALESCE(si.kind, '') AS item_kind
+           FROM gift_packs g LEFT JOIN users u ON u.id = g.user_id LEFT JOIN shop_items si ON si.id = g.item_id
+           ORDER BY g.id DESC LIMIT 100`
+        ).all();
+        return json({ list: rows.results || [] }, 200, h);
+      }
+      if (request.method === 'POST' && path === '/api/admin/gifts/send') {
+        const body = await readJson(request);
+        const title = clean(body.title).slice(0, 30) || '礼包';
+        const points = Math.max(0, parseInt(body.points, 10) || 0);
+        const itemCode = clean(body.itemCode);
+        if (points > 1000000) return json({ error: '积分太多啦' }, 400, h);
+        let item = null;
+        if (itemCode) {
+          item = await env.DB.prepare('SELECT id, name FROM shop_items WHERE code = ?').bind(itemCode).first();
+          if (!item) return json({ error: '附加商品不存在' }, 400, h);
+        }
+        if (points <= 0 && !item) return json({ error: '礼包至少要包含积分或一件商品' }, 400, h);
+        const uname = clean(body.username).replace(/\s+/g, '');
+        const target = uname ? await env.DB.prepare('SELECT id, username FROM users WHERE username = ?').bind(uname).first() : null;
+        if (!target) return json({ error: '找不到用户「' + uname + '」' }, 404, h);
+        const me = await getAuthUser(request, env);
+        const res = await env.DB.prepare("INSERT INTO gift_packs (title, points, item_id, code, user_id, status, created_at, created_by) VALUES (?, ?, ?, NULL, ?, 'pending', ?, ?)")
+          .bind(title, points, item ? item.id : null, target.id, now, (me && me.id) || null).run();
+        const gid = res.meta.last_row_id;
+        const parts = [];
+        if (points > 0) parts.push(points + ' 积分');
+        if (item) parts.push('「' + item.name + '」');
+        await addNotification(env, target.id, 'gift', { gift_id: gid, text: '🎁 管理员送你礼包「' + title + '」：' + parts.join(' + ') + '，点我领取' });
+        await logSecurity(request, env, 'gift_send', 'gift#' + gid + ' -> ' + target.username + ' ' + parts.join('+'));
+        return json({ ok: true, id: gid }, 200, h);
+      }
+      if (request.method === 'POST' && path === '/api/admin/gifts/codes') {
+        const body = await readJson(request);
+        const title = clean(body.title).slice(0, 30) || '礼包';
+        const points = Math.max(0, parseInt(body.points, 10) || 0);
+        const count = Math.min(50, Math.max(1, parseInt(body.count, 10) || 1));
+        const itemCode = clean(body.itemCode);
+        if (points > 1000000) return json({ error: '积分太多啦' }, 400, h);
+        let item = null;
+        if (itemCode) {
+          item = await env.DB.prepare('SELECT id, name FROM shop_items WHERE code = ?').bind(itemCode).first();
+          if (!item) return json({ error: '附加商品不存在' }, 400, h);
+        }
+        if (points <= 0 && !item) return json({ error: '礼包至少要包含积分或一件商品' }, 400, h);
+        const me = await getAuthUser(request, env);
+        const codes = [];
+        function randCode() {
+          const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+          const arr = crypto.getRandomValues(new Uint8Array(8));
+          let s = '';
+          for (let i = 0; i < 8; i++) s += chars[arr[i] % chars.length];
+          return 'WF-' + s.slice(0, 4) + '-' + s.slice(4);
+        }
+        for (let i = 0; i < count; i++) {
+          let code = '';
+          for (let t = 0; t < 5; t++) {
+            code = randCode();
+            const ex = await env.DB.prepare('SELECT 1 AS x FROM gift_packs WHERE code = ?').bind(code).first();
+            if (!ex) break;
+          }
+          await env.DB.prepare("INSERT INTO gift_packs (title, points, item_id, code, user_id, status, created_at, created_by) VALUES (?, ?, ?, ?, NULL, 'unused', ?, ?)")
+            .bind(title, points, item ? item.id : null, code, now, (me && me.id) || null).run();
+          codes.push(code);
+        }
+        await logSecurity(request, env, 'gift_codes', 'count=' + codes.length + ' points=' + points + ' item=' + (item ? item.name : ''));
+        return json({ ok: true, codes: codes }, 200, h);
+      }
+      if (request.method === 'POST' && path === '/api/admin/shop/price') {
+        const body = await readJson(request);
+        const code = clean(body.code).slice(0, 40);
+        const price = parseInt(body.price, 10);
+        if (!code || !isFinite(price) || price < 0 || price > 1000000) return json({ error: '价格要填 0～1000000 的整数' }, 400, h);
+        const item = await env.DB.prepare('SELECT id, name, price FROM shop_items WHERE code = ?').bind(code).first();
+        if (!item) return json({ error: '商品不存在' }, 404, h);
+        await env.DB.prepare('UPDATE shop_items SET price = ? WHERE id = ?').bind(price, item.id).run();
+        await logSecurity(request, env, 'shop_price', code + ' ' + item.price + ' -> ' + price);
+        return json({ ok: true, code: code, price: price }, 200, h);
+      }
+
       // ----- 称号申请审核 -----
       if (request.method === 'GET' && path === '/api/admin/title-requests') {
         const rows = await env.DB.prepare(
@@ -1491,6 +1655,7 @@ const api = {
         await env.DB.prepare('DELETE FROM messages WHERE from_id = ? OR to_id = ?').bind(uid, uid).run();
         await env.DB.prepare('DELETE FROM chat_consents WHERE user_a = ? OR user_b = ?').bind(uid, uid).run();
         await env.DB.prepare('DELETE FROM notifications WHERE user_id = ? OR from_user_id = ?').bind(uid, uid).run();
+        await env.DB.prepare('DELETE FROM gift_packs WHERE user_id = ? OR used_by = ?').bind(uid, uid).run();
         await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(uid).run();
         await env.DB.prepare('DELETE FROM devices WHERE user_id = ?').bind(uid).run();
         await env.DB.prepare('DELETE FROM login_logs WHERE user_id = ?').bind(uid).run();
@@ -1903,9 +2068,31 @@ async function addNotification(env, userId, type, opts) {
   try {
     const o = opts || {};
     await env.DB.prepare(
-      'INSERT INTO notifications (user_id, type, from_user_id, thread_id, reply_id, text, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-    ).bind(userId, type, o.from_user_id || null, o.thread_id || null, o.reply_id || null, String(o.text || '').slice(0, 200), new Date().toISOString()).run();
+      'INSERT INTO notifications (user_id, type, from_user_id, thread_id, reply_id, gift_id, text, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    ).bind(userId, type, o.from_user_id || null, o.thread_id || null, o.reply_id || null, o.gift_id || null, String(o.text || '').slice(0, 200), new Date().toISOString()).run();
   } catch (e) {}
+}
+
+// 发放礼包内容：积分 + 可选一件商品（已拥有则不重复发）
+async function grantGiftContent(env, gift, userId, now) {
+  let gotItem = null, note = '';
+  if (gift.points > 0) {
+    await env.DB.prepare('UPDATE users SET points = COALESCE(points, 0) + ? WHERE id = ?').bind(gift.points, userId).run();
+    await env.DB.prepare('INSERT INTO point_logs (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').bind(userId, gift.points, '礼包「' + (gift.title || '礼包') + '」', now).run();
+  }
+  if (gift.item_id) {
+    const it = await env.DB.prepare('SELECT id, code, name, kind FROM shop_items WHERE id = ?').bind(gift.item_id).first();
+    if (it) {
+      const own = await env.DB.prepare('SELECT 1 AS x FROM user_items WHERE user_id = ? AND item_id = ?').bind(userId, it.id).first();
+      if (!own) {
+        await env.DB.prepare('INSERT OR IGNORE INTO user_items (user_id, item_id, acquired_at) VALUES (?, ?, ?)').bind(userId, it.id, now).run();
+        gotItem = it;
+      } else {
+        note = '（已拥有「' + it.name + '」，未重复发放）';
+      }
+    }
+  }
+  return { gotItem: gotItem, note: note };
 }
 
 async function getTags(env) {

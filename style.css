@@ -940,3 +940,8 @@ html[data-theme="gold"] .thread-card:hover, html[data-theme="gold"] .post { bord
 .pet-preview-modal { max-width: 380px; text-align: left; }
 .pet-preview-frame { width: 100%; height: 230px; border-radius: 14px; overflow: hidden; border: 1px solid var(--line); background: #f6f1e8; }
 .pet-preview-frame iframe { width: 100%; height: 100%; border: 0; display: block; }
+
+/* 后台：礼包 / 调价 */
+.price-input { width: 92px; padding: 4px 8px; font-size: 13px; text-align: right; }
+.gift-codes-out { margin-top: 10px; }
+.gift-codes-out textarea { width: 100%; font-family: Consolas, Menlo, monospace; font-size: 13px; letter-spacing: .5px; }

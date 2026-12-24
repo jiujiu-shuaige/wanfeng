@@ -82,10 +82,18 @@
         else document.documentElement.setAttribute('data-theme', key);
       }
 
-      function render(d, shop) {
+      function render(d, shop, gifts) {
         cur = d;
         var cfg = d.config || {};
         shop = shop || { items: [], owned: [], points: d.points || 0 };
+        gifts = gifts || [];
+        var giftHtml = gifts.length ? gifts.map(function (g) {
+          var parts = [];
+          if (g.points > 0) parts.push('+' + g.points + ' 积分');
+          if (g.item_name) parts.push((g.item_kind === 'pet' ? '宠物' : '皮肤') + '「' + g.item_name + '」');
+          return '<div class="shop-item active"><span class="pet-emoji-sm">🎁</span><div class="grow"><div class="shop-name">' + WF.esc(g.title) + '</div><div class="shop-desc">' + WF.esc(parts.join(' + ')) + ' · ' + WF.esc(WF.fmtTime(g.created_at)) + '</div></div>' +
+            '<button type="button" class="btn small primary" data-claimgift="' + g.id + '">领取</button></div>';
+        }).join('') : '<div class="snapshot" style="padding:4px 0">暂时没有待领取的礼包</div>';
         var owned = {};
         (shop.owned || []).forEach(function (c) { owned[c] = 1; });
         var byCode = {};
@@ -164,6 +172,12 @@
             '</div>' +
           '</div>' +
           '<div class="admin-box">' +
+            '<h3>🎁 我的礼包</h3>' +
+            '<div class="snapshot" style="margin-bottom:8px">管理员送你的礼包会出现在这里，点「领取」即可到账；收到兑换码也可以在下面输入领取。</div>' +
+            '<div class="skin-list">' + giftHtml + '</div>' +
+            '<div class="points-form-row" style="margin-top:10px"><input type="text" id="giftCodeInput" maxlength="24" placeholder="输入礼包兑换码，例如 WF-XXXX-XXXX" autocomplete="off" spellcheck="false"><button type="button" class="btn small primary" id="redeemBtn">兑换礼包</button></div>' +
+          '</div>' +
+          '<div class="admin-box">' +
             '<h3>🏷️ 自定义称号</h3>' +
             '<div class="snapshot" style="margin-bottom:8px">需要 <b>' + (cfg.titleCost || 0) + '</b> 积分，管理员审核通过后生效（可在个人资料里看到头衔）。</div>' +
             reqHtml + hist +
@@ -226,6 +240,30 @@
         }
         body.querySelectorAll('[data-prevpet]').forEach(function (b) {
           b.addEventListener('click', function () { openPetPreview(b.getAttribute('data-prevpet')); });
+        });
+
+        body.querySelectorAll('[data-claimgift]').forEach(function (b) {
+          b.addEventListener('click', async function () {
+            b.disabled = true;
+            try {
+              var gr = await WF.api('/api/me/gifts/' + b.getAttribute('data-claimgift') + '/claim', { method: 'POST' });
+              alert('🎉 领取成功！' + (gr.title || '礼包') + (gr.got_item ? '（获得：' + gr.got_item + '）' : '') + (gr.note || '') + '\n当前积分：' + (gr.points || 0));
+              if (WF.refreshInboxBadge) WF.refreshInboxBadge();
+              loadPoints();
+            } catch (e) { alert(e.message); b.disabled = false; }
+          });
+        });
+        var redeemBtn = document.getElementById('redeemBtn');
+        if (redeemBtn) redeemBtn.addEventListener('click', async function () {
+          var inp = document.getElementById('giftCodeInput');
+          var code = (inp.value || '').trim();
+          if (!code) { alert('请先输入兑换码'); return; }
+          redeemBtn.disabled = true;
+          try {
+            var rr = await WF.api('/api/me/gifts/redeem', { method: 'POST', body: { code: code } });
+            alert('🎉 兑换成功！' + (rr.title || '礼包') + (rr.got_item ? '（获得：' + rr.got_item + '）' : '') + (rr.note || '') + '\n当前积分：' + (rr.points || 0));
+            loadPoints();
+          } catch (e) { alert(e.message); redeemBtn.disabled = false; }
         });
 
         async function buyItem(code, label) {
@@ -317,10 +355,10 @@
 
       async function loadPoints() {
         try {
-          var both = await Promise.all([WF.api('/api/me/points'), WF.api('/api/shop/items')]);
-          var d = both[0], shop = both[1];
+          var both = await Promise.all([WF.api('/api/me/points'), WF.api('/api/shop/items'), WF.api('/api/me/gifts').catch(function () { return { list: [] }; })]);
+          var d = both[0], shop = both[1], gifts = (both[2] && both[2].list) || [];
           if (d.config && d.config.intro) document.getElementById('pointsIntro').textContent = d.config.intro;
-          render(d, shop);
+          render(d, shop, gifts);
         } catch (e) {
           if (e.status === 401) {
             body.innerHTML = '<div class="empty">登录后才能签到、攒积分、申请称号哦～<br><br><a class="btn primary" href="login.html?next=' + encodeURIComponent('points.html') + '">去登录 / 注册</a></div>';

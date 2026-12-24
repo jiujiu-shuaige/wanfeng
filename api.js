@@ -155,7 +155,7 @@
 
     applySite: function () {
       var c = window.CONFIG || {};
-      document.querySelectorAll('[data-site-name]').forEach(function (el) { el.textContent = c.siteName || '晚风入五中'; });
+      document.querySelectorAll('[data-site-name]').forEach(function (el) { el.textContent = c.siteName || '晚风仍在'; });
       document.querySelectorAll('[data-site-slogan]').forEach(function (el) { el.textContent = c.slogan || ''; });
       document.querySelectorAll('[data-site-notice]').forEach(function (el) {
         if (c.notice) { el.textContent = c.notice; el.hidden = false; }

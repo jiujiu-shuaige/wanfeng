@@ -1,4 +1,4 @@
-// ===== 晚风入五中 · 贴吧版 后端 v2（Cloudflare Worker + D1）=====
+// ===== 晚风仍在 · 贴吧版 后端 v2（Cloudflare Worker + D1）=====
 // 绑定：D1 数据库，变量名 DB
 // Secret：ADMIN_TOKEN（管理员口令，自己定一个长一点的）
 // 可选环境变量：BANNED_WORDS（额外屏蔽词，用逗号分隔）、ALLOWED_ORIGIN（默认 *）
@@ -34,7 +34,7 @@ const api = {
 
       // ---------- 公开接口 ----------
       if (request.method === 'GET' && path === '/api/health') {
-        return json({ ok: true, name: '晚风入五中 API', version: 3 }, 200, h);
+        return json({ ok: true, name: '晚风仍在 API', version: 3 }, 200, h);
       }
 
       if (request.method === 'GET' && path === '/api/tags') {
@@ -69,7 +69,7 @@ const api = {
         }
         // RSS 2.0：最近 20 条
         let rss = '<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0"><channel>\n';
-        rss += '<title>晚风入五中</title><link>' + origin + '/</link><description>五中人的校园树洞 · 发帖 · 回复 · 分享</description><language>zh-CN</language>\n';
+        rss += '<title>晚风仍在</title><link>' + origin + '/</link><description>校园树洞 · 发帖 · 回复 · 分享</description><language>zh-CN</language>\n';
         for (const t of list.slice(0, 20)) {
           const link = origin + '/t/' + t.id;
           rss += '<item><title>' + xmlEsc(t.title) + '</title><link>' + link + '</link><guid isPermaLink="true">' + link + '</guid><description>' + xmlEsc(t.excerpt || '') + '</pubDate>' + new Date(t.created_at || Date.now()).toUTCString() + '</pubDate></item>\n';
@@ -1958,7 +1958,7 @@ async function seoPage(request, env) {
     if (!t) return env.ASSETS.fetch(request);
     const res = await env.ASSETS.fetch(new Request(origin + '/thread', { method: 'GET' }));
     if (!res.ok) return env.ASSETS.fetch(request);
-    const pageTitle = t.title + ' · 晚风入五中';
+    const pageTitle = t.title + ' · 晚风仍在';
     const desc = String(t.content || '').replace(/\s+/g, ' ').slice(0, 120);
     const canon = origin + '/t/' + t.id;
     let ogImg = origin + '/share-cover.png';
@@ -1969,7 +1969,7 @@ async function seoPage(request, env) {
     const headExtra = '<meta name="description" content="' + escHtml(desc) + '">'
       + '<link rel="canonical" href="' + canon + '">'
       + '<meta property="og:type" content="article">'
-      + '<meta property="og:site_name" content="晚风入五中">'
+      + '<meta property="og:site_name" content="晚风仍在">'
       + '<meta property="og:title" content="' + escHtml(t.title) + '">'
       + '<meta property="og:description" content="' + escHtml(desc) + '">'
       + '<meta property="og:url" content="' + canon + '">'

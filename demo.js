@@ -240,7 +240,7 @@
     var m;
 
     // ---------- 公开 ----------
-    if (method === 'GET' && p === '/api/health') return { ok: true, name: '晚风入五中 API（演示模式）', version: 2 };
+    if (method === 'GET' && p === '/api/health') return { ok: true, name: '晚风仍在 API（演示模式）', version: 2 };
 
     // ---------- 公开个人主页 ----------
     var upm = p.match(/^\/api\/users\/(\d+)$/);

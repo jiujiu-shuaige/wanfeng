@@ -42,6 +42,13 @@ window.CONFIG = {
     return os + ' · ' + br;
   }
 
+  // Service Worker：只缓存静态资源（app.js/style.css/pet.js/pet 图片），加速回访；file:// 演示模式不注册
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    window.addEventListener('load', function () {
+      try { navigator.serviceWorker.register('sw.js').catch(function () {}); } catch (e) {}
+    });
+  }
+
   window.WF = {
     // 本地双击打开（file://）时自动启用演示模式；线上同源部署走真实后端
     isDemo: function () {

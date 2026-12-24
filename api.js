@@ -1,5 +1,11 @@
 // ===== 公共小工具 =====
 (function () {
+  // Service Worker：只缓存静态资源（app.js/style.css/pet.js/pet 图片），加速回访；file:// 演示模式不注册
+  if ('serviceWorker' in navigator && location.protocol === 'https:') {
+    window.addEventListener('load', function () {
+      try { navigator.serviceWorker.register('sw.js').catch(function () {}); } catch (e) {}
+    });
+  }
   var TOKEN_KEY = 'wf_token';
   var DEVICE_KEY = 'wf_device_id';
 

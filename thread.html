@@ -148,7 +148,8 @@
           '<div class="reply-form">' +
             '<h4>✍️ 写回复</h4>' +
             '<div class="quote-chip" id="quoteChip" hidden>正在回复 <b id="quoteWho"></b> <button class="link-btn" id="quoteCancel">取消</button></div>' +
-            '<div class="who-line" id="rWho">' + (currentUser ? '👤 以 <b>' + WF.esc(currentUser.nickname || currentUser.username) + '</b> 的身份回复' : '<a class="blue-link" href="' + loginUrl + '">登录后回复</a>') + '</div>' +
+            '<div class="who-line" id="rWho">' + (currentUser ? '👤 当前账号：<b>' + WF.esc(currentUser.nickname || currentUser.username) + '</b>' : '<a class="blue-link" href="' + loginUrl + '">登录后回复</a>') + '</div>' +
+            (currentUser ? '<label class="anon-check"><input type="checkbox" id="rAnon" checked> 匿名回复（前台显示「匿名同学」，不显示账号名；管理员后台仍可见作者）</label>' : '') +
             '<label for="rContent">回复内容</label>' +
             '<textarea id="rContent" rows="3" maxlength="500" placeholder="友善一点，楼下的同学也在看～"></textarea>' +
             '<div class="img-picker" style="margin-top:10px"><label class="img-add-btn" for="rImages">＋ 添加图片</label><input type="file" id="rImages" accept="image/*" multiple hidden><span class="counter" id="rImgCount">0 / 9</span></div>' +
@@ -442,7 +443,7 @@
           try {
             var res = await WF.api('/api/posts/' + id + '/replies', {
               method: 'POST',
-              body: { content: txt, replyTo: replyTo, images: replyImages }
+              body: { content: txt, replyTo: replyTo, images: replyImages, anonymous: (document.getElementById('rAnon') && document.getElementById('rAnon').checked) ? 1 : 0 }
             });
             if (res.pending) pendingMsg = '回复已提交，站长审核通过后才会显示。';
             replyImages = [];

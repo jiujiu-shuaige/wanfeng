@@ -199,7 +199,7 @@
             var a = document.createElement('a');
             a.className = 'thread-card';
             a.href = 'thread.html?id=' + encodeURIComponent(t.id);
-            var st = ST[t.status] ? ' <span class="st ' + t.status + '">' + ST[t.status] + '</span>' : '';
+            var st = (ST[t.status] ? ' <span class="st ' + t.status + '">' + ST[t.status] + '</span>' : '') + (t.anonymous ? ' <span class="st hidden">匿名发布</span>' : '');
             a.innerHTML =
               '<div class="title">' + WF.esc(t.title) + st + '</div>' +
               '<div class="meta">' +

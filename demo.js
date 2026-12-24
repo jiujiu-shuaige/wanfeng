@@ -48,8 +48,11 @@
       messages: [],
       chatConsents: [],
       notifications: [],
+      follows: [],
+      complaints: [],
+      securityLogs: [],
       tags: ['闲聊', '悄悄话', '感谢', '祝福', '寻物', '点歌', '学习', '投票'],
-      settings: { review_mode: 'off' },
+      settings: { review_mode: 'on' },
       seq: { thread: 4, reply: 6, report: 1, ban: 1, user: 1, poll: 1, pollOpt: 1, message: 1, notification: 1, consent: 1 }
     };
   }
@@ -82,7 +85,7 @@
       if (raw) {
         var db = JSON.parse(raw);
         if (db && db.threads && db.replies && db.seq) {
-          ['favorites', 'blocks', 'messages', 'chatConsents', 'notifications'].forEach(function (k) { if (!db[k]) db[k] = []; });
+          ['favorites', 'blocks', 'messages', 'chatConsents', 'notifications', 'follows', 'complaints', 'securityLogs'].forEach(function (k) { if (!db[k]) db[k] = []; });
           if (db.seq.message === undefined) db.seq.message = 1;
           if (db.seq.notification === undefined) db.seq.notification = 1;
           if (db.seq.consent === undefined) db.seq.consent = 1;
@@ -138,6 +141,18 @@
 
   function blockedIdsOf(db, uid) {
     return (db.blocks || []).filter(function (b) { return b.blocker_id === uid; }).map(function (b) { return b.blocked_id; });
+  }
+
+  function isMutualDemo(db, a, b) {
+    var ab = (db.follows || []).some(function (f) { return f.follower_id === a && f.following_id === b; });
+    var ba = (db.follows || []).some(function (f) { return f.follower_id === b && f.following_id === a; });
+    return ab && ba;
+  }
+
+  function demoLog(db, opt, action, detail) {
+    if (!db.securityLogs) db.securityLogs = [];
+    var u = currentUser(db, opt);
+    db.securityLogs.push({ id: db.securityLogs.length + 1, admin_id: u ? u.id : null, admin_name: u ? u.username : 'ADMIN_TOKEN', action: action, detail: String(detail || '').slice(0, 300), ip: 'demo', created_at: nowIso() });
   }
 
   function addDemoNotif(db, userId, type, opts) {
@@ -345,7 +360,7 @@
       if (!mu2) fail('未登录', 401);
       return {
         list: (db.threads || []).filter(function (t) { return t.user_id === mu2.id; }).sort(function (a, b) { return b.id - a.id; }).map(function (t) {
-          return { id: t.id, title: t.title, tag: t.tag, status: t.status, created_at: t.created_at, reply_count: replyCount(db, t.id), like_count: likeCount(db, t.id) };
+          return { id: t.id, title: t.title, tag: t.tag, status: t.status, anonymous: t.anonymous ? 1 : 0, created_at: t.created_at, reply_count: replyCount(db, t.id), like_count: likeCount(db, t.id) };
         })
       };
     }
@@ -372,9 +387,11 @@
       var total = list.length;
       var slice = list.slice((page - 1) * limit, page * limit).map(function (t) {
         var au = titleOf(db, t.user_id);
+        var anon = !!t.anonymous;
         return {
-          id: t.id, title: t.title, excerpt: t.content.slice(0, 140), tag: t.tag, nickname: t.nickname,
-          author_title: au.title, author_role: au.role, author_id: t.user_id || null,
+          id: t.id, title: t.title, excerpt: t.content.slice(0, 140), tag: t.tag, nickname: anon ? '匿名同学' : t.nickname,
+          author_title: anon ? '' : au.title, author_role: anon ? 'user' : au.role, author_id: anon ? null : (t.user_id || null),
+          anonymous: anon ? 1 : 0,
           pinned: t.pinned || 0, featured: t.featured || 0, bg_color: t.bg_color || '', views: t.views || 0, created_at: t.created_at,
           reply_count: replyCount(db, t.id), like_count: likeCount(db, t.id),
           image_count: (t.images || []).length
@@ -397,9 +414,11 @@
       delete thread.ip_hash;
       thread.views = t.views;
       var tau = titleOf(db, t.user_id);
-      thread.author_title = tau.title;
-      thread.author_role = tau.role;
-      thread.author_id = t.user_id || null;
+      thread.anonymous = t.anonymous ? 1 : 0;
+      thread.author_title = thread.anonymous ? '' : tau.title;
+      thread.author_role = thread.anonymous ? 'user' : tau.role;
+      thread.author_id = thread.anonymous ? null : (t.user_id || null);
+      if (thread.anonymous) thread.nickname = '匿名同学';
       thread.images = (t.images || []).map(function (src, i) { return { id: i + 1, url: demoImgUrl(src), thumbUrl: demoImgThumb(src) }; });
       thread.like_count = likeCount(db, id);
       thread.liked = db.likes.some(function (l) { return l.thread_id === id && l.ip_hash === IPH; });
@@ -408,7 +427,8 @@
       thread.favorited = !!(favCur && (db.favorites || []).some(function (f) { return f.thread_id === id && f.user_id === favCur.id; }));
       var reps = db.replies.filter(function (r) { return r.thread_id === id && r.status === 'visible' && !(r.user_id && tvBlocks.indexOf(r.user_id) !== -1); }).map(function (r) {
         var rau = titleOf(db, r.user_id);
-        return { id: r.id, thread_id: r.thread_id, content: r.content, nickname: r.nickname, author_id: r.user_id || null, author_title: rau.title, author_role: rau.role, reply_to: r.reply_to || null, created_at: r.created_at, images: (r.images || []).map(function (src, i) { return { id: i + 1, url: demoImgUrl(src), thumbUrl: demoImgThumb(src) }; }) };
+        var ranon = !!r.anonymous;
+        return { id: r.id, thread_id: r.thread_id, content: r.content, nickname: ranon ? '匿名同学' : r.nickname, author_id: ranon ? null : (r.user_id || null), author_title: ranon ? '' : rau.title, author_role: ranon ? 'user' : rau.role, reply_to: r.reply_to || null, created_at: r.created_at, anonymous: ranon ? 1 : 0, images: (r.images || []).map(function (src, i) { return { id: i + 1, url: demoImgUrl(src), thumbUrl: demoImgThumb(src) }; }) };
       });
       var poll = null;
       var prow = (db.polls || []).find(function (p) { return p.thread_id === id; });
@@ -445,14 +465,15 @@
       var puser = currentUser(db, opt);
       if (!puser) fail('请先登录再发帖', 401);
       var pending = db.settings.review_mode === 'on';
+      var pAnon = Number(body.anonymous) ? 1 : 0;
       var nt = {
         id: db.seq.thread++, title: title, content: content, tag: (db.tags || TAGS).indexOf(clean(body.tag)) !== -1 ? clean(body.tag) : '闲聊',
         nickname: puser.nickname || puser.username, user_id: puser.id, ip_hash: IPH, status: pending ? 'pending' : 'visible',
-        pinned: 0, featured: 0, views: 0, created_at: nowIso(), images: imgsIn.slice()
+        pinned: 0, featured: 0, views: 0, anonymous: pAnon, created_at: nowIso(), images: imgsIn.slice()
       };
       db.threads.push(nt);
       save(db);
-      return { ok: true, id: nt.id, nickname: nt.nickname, pending: pending };
+      return { ok: true, id: nt.id, nickname: pAnon ? '匿名同学' : nt.nickname, anonymous: pAnon, pending: pending };
     }
 
     m = p.match(/^\/api\/posts\/(\d+)\/replies$/);
@@ -479,13 +500,14 @@
       var ruser = currentUser(db, opt);
       if (!ruser) fail('请先登录再回复', 401);
       var pending2 = db.settings.review_mode === 'on';
+      var rAnon = Number(body.anonymous) ? 1 : 0;
       var nr = {
         id: db.seq.reply++, thread_id: tid, content: rc,
         nickname: ruser.nickname || ruser.username, user_id: ruser.id, ip_hash: IPH, reply_to: replyTo,
-        status: pending2 ? 'pending' : 'visible', created_at: nowIso(), images: rImgs.slice()
+        status: pending2 ? 'pending' : 'visible', anonymous: rAnon, created_at: nowIso(), images: rImgs.slice()
       };
       db.replies.push(nr);
-      var rdn = ruser.nickname || ruser.username;
+      var rdn = rAnon ? '匿名同学' : (ruser.nickname || ruser.username);
       var rsnip = String(rc || '（图片）').replace(/\s+/g, ' ').slice(0, 40);
       if (tt.user_id && tt.user_id !== ruser.id) {
         addDemoNotif(db, tt.user_id, 'reply', { from_user_id: ruser.id, thread_id: tid, reply_id: nr.id, text: rdn + ' 回复了你的帖子《' + String(tt.title || '').slice(0, 28) + '》：' + rsnip });
@@ -494,7 +516,7 @@
         addDemoNotif(db, targetReply.user_id, 'reply', { from_user_id: ruser.id, thread_id: tid, reply_id: nr.id, text: rdn + ' 回复了你的回复：' + rsnip });
       }
       save(db);
-      return { ok: true, id: nr.id, nickname: nr.nickname, pending: pending2 };
+      return { ok: true, id: nr.id, nickname: rAnon ? '匿名同学' : nr.nickname, anonymous: rAnon, pending: pending2 };
     }
 
     m = p.match(/^\/api\/posts\/(\d+)\/like$/);
@@ -594,7 +616,7 @@
         var ft = (db.threads || []).find(function (x) { return x.id === f.thread_id; });
         if (!ft || ft.status !== 'visible') return null;
         if (ft.user_id && blockedIdsOf(db, favU.id).indexOf(ft.user_id) !== -1) return null;
-        return { id: ft.id, title: ft.title, excerpt: ft.content.slice(0, 120), tag: ft.tag, nickname: ft.nickname, pinned: ft.pinned || 0, featured: ft.featured || 0, views: ft.views || 0, created_at: ft.created_at, fav_at: f.created_at, reply_count: replyCount(db, ft.id), like_count: likeCount(db, ft.id), image_count: (ft.images || []).length };
+        return { id: ft.id, title: ft.title, excerpt: ft.content.slice(0, 120), tag: ft.tag, nickname: ft.anonymous ? '匿名同学' : ft.nickname, author_id: ft.anonymous ? null : (ft.user_id || null), anonymous: ft.anonymous ? 1 : 0, pinned: ft.pinned || 0, featured: ft.featured || 0, views: ft.views || 0, created_at: ft.created_at, fav_at: f.created_at, reply_count: replyCount(db, ft.id), like_count: likeCount(db, ft.id), image_count: (ft.images || []).length };
       }).filter(function (x) { return !!x; });
       return { list: favList };
     }
@@ -684,6 +706,37 @@
     }
 
     // ---------- 管理 ----------
+    // ---------- 关注（演示） ----------
+    var flm = p.match(/^\/api\/users\/(\d+)\/follow$/);
+    if (method === 'POST' && flm) {
+      var flUid = parseInt(flm[1], 10);
+      var flMe = currentUser(db, opt);
+      if (!flMe) fail('请先登录', 401);
+      if (flUid === flMe.id) fail('不能关注自己', 400);
+      if (!(db.users || []).some(function (x) { return x.id === flUid; })) fail('用户不存在', 404);
+      if (!db.follows) db.follows = [];
+      var flIdx = db.follows.findIndex(function (f) { return f.follower_id === flMe.id && f.following_id === flUid; });
+      var flNow = false;
+      if (flIdx !== -1) db.follows.splice(flIdx, 1);
+      else {
+        db.follows.push({ follower_id: flMe.id, following_id: flUid, created_at: nowIso() });
+        flNow = true;
+        addDemoNotif(db, flUid, 'system', { from_user_id: flMe.id, text: (flMe.nickname || flMe.username) + ' 关注了你' });
+      }
+      save(db);
+      return { ok: true, following: flNow, mutual: isMutualDemo(db, flMe.id, flUid), follower_count: db.follows.filter(function (f) { return f.following_id === flUid; }).length };
+    }
+    if (method === 'GET' && p === '/api/me/following') {
+      var fgMe = currentUser(db, opt);
+      if (!fgMe) fail('请先登录', 401);
+      var fgList = (db.follows || []).filter(function (f) { return f.follower_id === fgMe.id; }).sort(function (a, b) { return String(b.created_at).localeCompare(String(a.created_at)); }).map(function (f) {
+        var u = (db.users || []).find(function (x) { return x.id === f.following_id; });
+        if (!u) return null;
+        return { id: u.id, username: u.username, nickname: u.nickname || '', avatar: u.avatar || '', bio: u.bio || '', title: u.title || '', followed_at: f.created_at, mutual: (db.follows || []).some(function (x) { return x.follower_id === u.id && x.following_id === fgMe.id; }) ? 1 : 0, unread: (db.messages || []).filter(function (m) { return m.from_id === u.id && m.to_id === fgMe.id && !m.read_at; }).length };
+      }).filter(Boolean);
+      return { list: fgList };
+    }
+
     // ---------- 个人黑名单（演示） ----------
     var bkm = p.match(/^\/api\/users\/(\d+)\/block$/);
     if (method === 'POST' && bkm) {
@@ -718,7 +771,10 @@
       (db.messages || []).slice().sort(function (a, b) { return b.id - a.id; }).forEach(function (msg) {
         var other = msg.from_id === cvMe.id ? msg.to_id : msg.from_id;
         if (cvBlocked.indexOf(other) !== -1) return;
-        if (!cvMap[other]) cvMap[other] = { user_id: other, last_text: msg.content, last_at: msg.created_at, last_from_me: msg.from_id === cvMe.id, unread: 0 };
+        if (!cvMap[other]) {
+          if (!isMutualDemo(db, cvMe.id, other)) return;
+          cvMap[other] = { user_id: other, last_text: msg.content, last_at: msg.created_at, last_from_me: msg.from_id === cvMe.id, unread: 0 };
+        }
         if (msg.to_id === cvMe.id && !msg.read_at) cvMap[other].unread++;
       });
       var cvList = Object.keys(cvMap).map(function (k) {
@@ -736,8 +792,11 @@
       if (!mdU) fail('用户不存在', 404);
       var mdIBlocked = blockedIdsOf(db, mdMe.id).indexOf(mdOther) !== -1;
       var mdBlockedMe = (db.blocks || []).some(function (b) { return b.blocker_id === mdOther && b.blocked_id === mdMe.id; });
+      var mdMutual = isMutualDemo(db, mdMe.id, mdOther);
+      var mdIFollow = (db.follows || []).some(function (f) { return f.follower_id === mdMe.id && f.following_id === mdOther; });
+      var mdFollowsMe = (db.follows || []).some(function (f) { return f.follower_id === mdOther && f.following_id === mdMe.id; });
       var mdMsgs = [];
-      if (!mdIBlocked && !mdBlockedMe) {
+      if (!mdIBlocked && !mdBlockedMe && mdMutual) {
         (db.messages || []).forEach(function (msg) {
           if (msg.from_id === mdOther && msg.to_id === mdMe.id && !msg.read_at) msg.read_at = nowIso();
           if ((msg.from_id === mdMe.id && msg.to_id === mdOther) || (msg.from_id === mdOther && msg.to_id === mdMe.id)) mdMsgs.push({ id: msg.id, from_id: msg.from_id, to_id: msg.to_id, content: msg.content, read_at: msg.read_at, created_at: msg.created_at });
@@ -749,6 +808,8 @@
       return {
         user: { id: mdU.id, username: mdU.username, nickname: mdU.nickname || '', avatar: mdU.avatar || '' },
         messages: mdMsgs, i_blocked: mdIBlocked, blocked_me: mdBlockedMe,
+        mutual: mdMutual, i_follow: mdIFollow, follows_me: mdFollowsMe,
+        need_mutual: (!mdIBlocked && !mdBlockedMe && !mdMutual),
         consent: mdCons ? { id: mdCons.id, by_me: mdCons.consenter_id === mdMe.id, created_at: mdCons.created_at, expires_at: mdCons.expires_at } : null
       };
     }
@@ -761,6 +822,7 @@
       if (!msU) fail('用户不存在', 404);
       if (blockedIdsOf(db, msMe.id).indexOf(msOther) !== -1) fail('你已拉黑对方，取消拉黑后才能私聊', 403);
       if ((db.blocks || []).some(function (b) { return b.blocker_id === msOther && b.blocked_id === msMe.id; })) fail('对方已拉黑你，无法发送私聊', 403);
+      if (!isMutualDemo(db, msMe.id, msOther)) fail('互相关注后才能私聊，先去对方主页点个关注，等对方回关吧～', 403);
       var msContent = clean(body.content);
       if (!msContent) fail('消息不能为空', 400);
       if (msContent.length > 300) fail('私聊消息最多 300 字', 400);
@@ -830,7 +892,41 @@
       return { notifications: icN, messages: icM, total: icN + icM };
     }
 
+    // ---------- 侵权 / 违法不良信息举报（公开提交，演示） ----------
+    if (method === 'POST' && p === '/api/complaints') {
+      var ctype = clean(body.type).slice(0, 20) || '其他';
+      if (['侵权投诉', '违法不良信息', '隐私泄露', '其他'].indexOf(ctype) === -1) fail('举报类型不对', 400);
+      var ccap = db.captchas && db.captchas[body.captchaId];
+      if (ccap) delete db.captchas[body.captchaId];
+      if (!ccap || ccap.expires < nowIso() || String(ccap.answer).toUpperCase() !== clean(body.captchaCode).toUpperCase()) fail('图形验证码错误或已过期，请点击图片换一张重试', 400);
+      var ctarget = clean(body.target).slice(0, 300), cdesc = clean(body.description).slice(0, 1000), ccontact = clean(body.contact).slice(0, 100);
+      if (!ctarget) fail('请填写涉及的帖子链接、标题或用户', 400);
+      if (cdesc.length < 5) fail('请把情况写清楚一些（至少 5 个字）', 400);
+      var crecent = (db.complaints || []).filter(function (c) { return Date.now() - new Date(c.created_at).getTime() < 86400000; }).length;
+      if (crecent >= 10) fail('今天提交的举报太多了，请明天再试', 429);
+      if (!db.complaints) db.complaints = [];
+      var cid = db.complaints.length ? (db.complaints[db.complaints.length - 1].id + 1) : 1;
+      db.complaints.push({ id: cid, type: ctype, target: ctarget, description: cdesc, contact: ccontact, ip_hash: IPH, status: 0, created_at: nowIso(), handled_at: null });
+      save(db);
+      return { ok: true, id: cid };
+    }
+
     if (p.indexOf('/api/admin/') === 0) checkAdmin(db, opt);
+
+    if (method === 'GET' && p === '/api/admin/complaints') {
+      var acpl = (db.complaints || []).slice().sort(function (a, b) { return (a.status - b.status) || (b.id - a.id); });
+      return { list: acpl };
+    }
+    var cphm = p.match(/^\/api\/admin\/complaint\/(\d+)\/handled$/);
+    if (method === 'POST' && cphm) {
+      var cphId = parseInt(cphm[1], 10);
+      var cph = (db.complaints || []).find(function (c) { return c.id === cphId; });
+      if (cph) { cph.status = 1; cph.handled_at = nowIso(); demoLog(db, opt, 'complaint_handled', 'complaint#' + cphId); save(db); }
+      return { ok: true };
+    }
+    if (method === 'GET' && p === '/api/admin/security-logs') {
+      return { list: (db.securityLogs || []).slice().reverse() };
+    }
 
     // ---------- 管理员调取私聊记录（演示）----------
     if (method === 'GET' && p === '/api/admin/chat-consents') {
@@ -849,6 +945,7 @@
       if (!acC.expires_at || acC.expires_at <= nowIso()) fail('该同意已过期，无法调取', 403);
       var acMsgs = (db.messages || []).filter(function (m) { return (m.from_id === acC.user_a && m.to_id === acC.user_b) || (m.from_id === acC.user_b && m.to_id === acC.user_a); }).sort(function (a, b) { return a.id - b.id; });
       acC.last_viewed_at = nowIso(); acC.view_count = (acC.view_count || 0) + 1;
+      demoLog(db, opt, 'chat_log_view', 'consent#' + acC.id + ' msgs=' + acMsgs.length);
       save(db);
       return { consent: acC, user_a: (db.users || []).find(function (x) { return x.id === acC.user_a; }), user_b: (db.users || []).find(function (x) { return x.id === acC.user_b; }), messages: acMsgs };
     }
@@ -1098,6 +1195,8 @@
         list: db.threads.slice().sort(function (a, b) { return b.id - a.id; }).map(function (t) {
           return {
             id: t.id, title: t.title, tag: t.tag, nickname: t.nickname, status: t.status, bg_color: t.bg_color || '',
+            anonymous: t.anonymous ? 1 : 0,
+            author_username: ((db.users || []).find(function (u) { return u.id === t.user_id; }) || {}).username || '',
             pinned: t.pinned || 0, featured: t.featured || 0, created_at: t.created_at,
             reply_count: replyCount(db, t.id),
             pending_replies: db.replies.filter(function (r) { return r.thread_id === t.id && r.status === 'pending'; }).length,
@@ -1113,9 +1212,9 @@
       var at = db.threads.find(function (x) { return x.id === aid; });
       if (!at) fail('帖子不存在', 404);
       return {
-        thread: { id: at.id, title: at.title, content: at.content, tag: at.tag, nickname: at.nickname, status: at.status, pinned: at.pinned || 0, featured: at.featured || 0, created_at: at.created_at },
+        thread: { id: at.id, title: at.title, content: at.content, tag: at.tag, nickname: at.nickname, status: at.status, anonymous: at.anonymous ? 1 : 0, author_username: ((db.users || []).find(function (u) { return u.id === at.user_id; }) || {}).username || '', pinned: at.pinned || 0, featured: at.featured || 0, created_at: at.created_at },
         replies: db.replies.filter(function (r) { return r.thread_id === aid; }).map(function (r) {
-          return { id: r.id, thread_id: r.thread_id, content: r.content, nickname: r.nickname, reply_to: r.reply_to || null, status: r.status, created_at: r.created_at };
+          return { id: r.id, thread_id: r.thread_id, content: r.content, nickname: r.nickname, anonymous: r.anonymous ? 1 : 0, author_username: ((db.users || []).find(function (u) { return u.id === r.user_id; }) || {}).username || '', reply_to: r.reply_to || null, status: r.status, created_at: r.created_at };
         })
       };
     }

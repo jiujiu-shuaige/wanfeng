@@ -4,7 +4,11 @@
 // 可选环境变量：BANNED_WORDS（额外屏蔽词，用逗号分隔）、ALLOWED_ORIGIN（默认 *）
 
 const TAGS = ['闲聊', '悄悄话', '感谢', '祝福', '寻物', '点歌', '学习', '投票'];
-const DEFAULT_BANNED = ['代写作业', '刷单', '博彩', '赌博', '约炮', '裸聊'];
+const DEFAULT_BANNED = [
+  '代写作业', '代写', '刷单', '兼职日赚', '博彩', '赌博', '约炮', '裸聊', '色情', '黄片',
+  '迷药', '枪支', '毒品', '冰毒', '大麻', '出售答案', '买答案', '卖答案', '代考', '替考',
+  '刷钻', '代充', '低价点券', '加我微信', '加我QQ', '加V', '刷赞', '刷粉', '外挂', '人肉', '开盒'
+];
 
 const api = {
   async fetch(request, env) {
@@ -112,7 +116,7 @@ const api = {
           `SELECT t.id, t.title, substr(t.content, 1, 140) AS excerpt, t.tag, t.nickname,
                   t.user_id AS author_id,
                   COALESCE(u.title, '') AS author_title, COALESCE(u.role, 'user') AS author_role,
-                  t.bg_color, t.pinned, t.featured, COALESCE(t.views, 0) AS views, t.created_at,
+                  t.bg_color, t.pinned, t.featured, COALESCE(t.views, 0) AS views, COALESCE(t.anonymous, 0) AS anonymous, t.created_at,
                   (SELECT COUNT(*) FROM replies r WHERE r.thread_id = t.id AND r.status = 'visible') AS reply_count,
                   (SELECT COUNT(*) FROM likes l WHERE l.thread_id = t.id) AS like_count,
                   (SELECT COUNT(*) FROM images i WHERE i.thread_id = t.id) AS image_count
@@ -121,7 +125,10 @@ const api = {
         ).bind(...binds, limit, offset).all();
         const totalRow = await env.DB.prepare(`SELECT COUNT(*) AS c FROM threads t WHERE ${where}`).bind(...binds).first();
         const total = (totalRow && totalRow.c) || 0;
-        const list = rows.results || [];
+        const list = (rows.results || []).map(function (x) {
+          if (x.anonymous) { x.nickname = '匿名同学'; x.author_id = null; x.author_title = ''; x.author_role = 'user'; }
+          return x;
+        });
         const cacheH = Object.assign({}, h, { 'Cache-Control': 'public, max-age=5, stale-while-revalidate=20' });
         const resp = json({ list, total, page, limit, hasMore: offset + list.length < total }, 200, cacheH);
         if (cache && useCache) { try { await cache.put(cacheKey, resp.clone()); } catch (e) {} }
@@ -135,28 +142,41 @@ const api = {
         const pu = await env.DB.prepare('SELECT id, username, nickname, role, title, avatar, bio, created_at FROM users WHERE id = ?').bind(uid).first();
         if (!pu) return json({ error: '用户不存在' }, 404, h);
         let profileBlocked = false;
+        let pViewer = null;
         if (request.headers.get('X-Session-Token')) {
-          const vme = await getAuthUser(request, env);
-          if (vme) {
-            const blk = await env.DB.prepare('SELECT 1 AS x FROM blocks WHERE blocker_id = ? AND blocked_id = ?').bind(vme.id, uid).first();
+          pViewer = await getAuthUser(request, env);
+          if (pViewer) {
+            const blk = await env.DB.prepare('SELECT 1 AS x FROM blocks WHERE blocker_id = ? AND blocked_id = ?').bind(pViewer.id, uid).first();
             if (blk) profileBlocked = true;
           }
         }
         if (profileBlocked) return json({ error: '用户不存在' }, 404, h);
-        const tc = await env.DB.prepare("SELECT COUNT(*) AS c FROM threads WHERE user_id = ? AND status = 'visible'").bind(uid).first();
-        const rc = await env.DB.prepare("SELECT COUNT(*) AS c FROM replies WHERE user_id = ? AND status = 'visible'").bind(uid).first();
-        const lc = await env.DB.prepare("SELECT COUNT(*) AS c FROM likes l JOIN threads t ON t.id = l.thread_id WHERE t.user_id = ? AND t.status = 'visible'").bind(uid).first();
+        const fwCount = await env.DB.prepare('SELECT COUNT(*) AS c FROM follows WHERE following_id = ?').bind(uid).first();
+        const fgCount = await env.DB.prepare('SELECT COUNT(*) AS c FROM follows WHERE follower_id = ?').bind(uid).first();
+        let iFollow = false, followsMe = false;
+        if (pViewer) {
+          iFollow = !!(await env.DB.prepare('SELECT 1 AS x FROM follows WHERE follower_id = ? AND following_id = ?').bind(pViewer.id, uid).first());
+          followsMe = !!(await env.DB.prepare('SELECT 1 AS x FROM follows WHERE follower_id = ? AND following_id = ?').bind(uid, pViewer.id).first());
+        }
+        pu.follower_count = (fwCount && fwCount.c) || 0;
+        pu.following_count = (fgCount && fgCount.c) || 0;
+        pu.following = iFollow;
+        pu.follows_me = followsMe;
+        pu.is_me = !!(pViewer && pViewer.id === uid);
+        const tc = await env.DB.prepare("SELECT COUNT(*) AS c FROM threads WHERE user_id = ? AND status = 'visible' AND COALESCE(anonymous, 0) = 0").bind(uid).first();
+        const rc = await env.DB.prepare("SELECT COUNT(*) AS c FROM replies WHERE user_id = ? AND status = 'visible' AND COALESCE(anonymous, 0) = 0").bind(uid).first();
+        const lc = await env.DB.prepare("SELECT COUNT(*) AS c FROM likes l JOIN threads t ON t.id = l.thread_id WHERE t.user_id = ? AND t.status = 'visible' AND COALESCE(t.anonymous, 0) = 0").bind(uid).first();
         const ths = await env.DB.prepare(
           `SELECT t.id, t.title, substr(t.content, 1, 100) AS excerpt, t.tag, t.pinned, t.featured, t.created_at,
                   (SELECT COUNT(*) FROM replies r WHERE r.thread_id = t.id AND r.status = 'visible') AS reply_count,
                   (SELECT COUNT(*) FROM likes l WHERE l.thread_id = t.id) AS like_count,
                   (SELECT COUNT(*) FROM images i WHERE i.thread_id = t.id) AS image_count
-           FROM threads t WHERE t.user_id = ? AND t.status = 'visible' ORDER BY t.pinned DESC, t.id DESC LIMIT 50`
+           FROM threads t WHERE t.user_id = ? AND t.status = 'visible' AND COALESCE(t.anonymous, 0) = 0 ORDER BY t.pinned DESC, t.id DESC LIMIT 50`
         ).bind(uid).all();
         const rps = await env.DB.prepare(
           `SELECT r.id, r.thread_id, r.content, r.created_at, t.title AS thread_title
            FROM replies r JOIN threads t ON t.id = r.thread_id
-           WHERE r.user_id = ? AND r.status = 'visible' AND t.status = 'visible'
+           WHERE r.user_id = ? AND r.status = 'visible' AND t.status = 'visible' AND COALESCE(r.anonymous, 0) = 0
            ORDER BY r.id DESC LIMIT 20`
         ).bind(uid).all();
         return json({ user: pu, threadCount: (tc && tc.c) || 0, replyCount: (rc && rc.c) || 0, likeCount: (lc && lc.c) || 0, threads: ths.results || [], replies: rps.results || [] }, 200, h);
@@ -184,8 +204,15 @@ const api = {
           thread.author_role = 'user';
         }
         delete thread.ip_hash;
+        thread.anonymous = thread.anonymous ? 1 : 0;
         thread.author_id = thread.user_id || null;
         delete thread.user_id;
+        if (thread.anonymous) {
+          thread.nickname = '匿名同学';
+          thread.author_id = null;
+          thread.author_title = '';
+          thread.author_role = 'user';
+        }
         thread.like_count = (likeCount && likeCount.c) || 0;
         thread.liked = !!liked;
         const favCount = await env.DB.prepare('SELECT COUNT(*) AS c FROM favorites WHERE thread_id = ?').bind(id).first();
@@ -213,6 +240,12 @@ const api = {
         thread.images = allImgs.filter(function (x) { return !x.reply_id; }).map(function (x) { return { id: x.id, url: x.url, thumbUrl: x.thumbUrl }; });
         const repList = (replies.results || []).filter(function (r) { return !r.author_id || blockedIds.indexOf(r.author_id) === -1; });
         for (let ri = 0; ri < repList.length; ri++) {
+          if (repList[ri].anonymous) {
+            repList[ri].nickname = '匿名同学';
+            repList[ri].author_id = null;
+            repList[ri].author_title = '';
+            repList[ri].author_role = 'user';
+          }
           repList[ri].images = allImgs.filter(function (x) { return x.reply_id === repList[ri].id; }).map(function (x) { return { id: x.id, url: x.url, thumbUrl: x.thumbUrl }; });
         }
 
@@ -257,6 +290,7 @@ const api = {
         const reqTag = clean(body.tag);
         const tag = tagList.includes(reqTag) ? reqTag : (tagList.includes('闲聊') ? '闲聊' : (tagList[0] || '闲聊'));
         const nickname = user.nickname || user.username;
+        const anonymous = Number(body.anonymous) ? 1 : 0;
 
         const imgs = parseImages(body.images);
         if (imgs.error) return json({ error: imgs.error }, 400, h);
@@ -272,14 +306,14 @@ const api = {
         const pending = await reviewOn(env);
         const status = pending ? 'pending' : 'visible';
         const res = await env.DB.prepare(
-          'INSERT INTO threads (title, content, tag, nickname, ip_hash, status, created_at, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-        ).bind(title, content, tag, nickname, iph, status, now, user.id).run();
+          'INSERT INTO threads (title, content, tag, nickname, ip_hash, status, created_at, user_id, anonymous) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        ).bind(title, content, tag, nickname, iph, status, now, user.id, anonymous).run();
         const newId = res.meta.last_row_id;
         for (let i = 0; i < imgs.list.length; i++) {
           await env.DB.prepare('INSERT INTO images (thread_id, user_id, reply_id, mime, data, thumb, created_at) VALUES (?, ?, NULL, ?, ?, ?, ?)')
             .bind(newId, user.id, imgs.list[i].mime, imgs.list[i].b64, imgs.list[i].thumb || '', now).run();
         }
-        return json({ ok: true, id: newId, nickname, pending, imageCount: imgs.list.length }, 201, h);
+        return json({ ok: true, id: newId, nickname: anonymous ? '匿名同学' : nickname, anonymous, pending, imageCount: imgs.list.length }, 201, h);
       }
 
       m = path.match(/^\/api\/posts\/(\d+)\/replies$/);
@@ -296,6 +330,7 @@ const api = {
         if (!user) return json({ error: '请先登录再回复' }, 401, h);
         const content = clean(body.content);
         const nickname = user.nickname || user.username;
+        const anonymous = Number(body.anonymous) ? 1 : 0;
         const rimgs = parseImages(body.images);
         if (rimgs.error) return json({ error: rimgs.error }, 400, h);
 
@@ -319,8 +354,8 @@ const api = {
         const pending = await reviewOn(env);
         const status = pending ? 'pending' : 'visible';
         const res = await env.DB.prepare(
-          'INSERT INTO replies (thread_id, content, nickname, ip_hash, reply_to, status, created_at, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-        ).bind(id, content, nickname, iph, replyTo, status, now, user.id).run();
+          'INSERT INTO replies (thread_id, content, nickname, ip_hash, reply_to, status, created_at, user_id, anonymous) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        ).bind(id, content, nickname, iph, replyTo, status, now, user.id, anonymous).run();
         const replyId = res.meta.last_row_id;
         for (let i = 0; i < rimgs.list.length; i++) {
           await env.DB.prepare('INSERT INTO images (thread_id, user_id, reply_id, mime, data, thumb, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
@@ -328,7 +363,7 @@ const api = {
         }
         // 信箱通知：回复了帖子 / 回复了某条回复
         try {
-          const dn = user.nickname || user.username;
+          const dn = anonymous ? '匿名同学' : (user.nickname || user.username);
           const snip = String(content || '（图片）').replace(/\s+/g, ' ').slice(0, 40);
           if (thread.user_id && thread.user_id !== user.id) {
             await addNotification(env, thread.user_id, 'reply', {
@@ -343,7 +378,7 @@ const api = {
             });
           }
         } catch (e) {}
-        return json({ ok: true, id: replyId, nickname, pending, imageCount: rimgs.list.length }, 201, h);
+        return json({ ok: true, id: replyId, nickname: anonymous ? '匿名同学' : nickname, anonymous, pending, imageCount: rimgs.list.length }, 201, h);
       }
 
       m = path.match(/^\/api\/posts\/(\d+)\/like$/);
@@ -555,7 +590,7 @@ const api = {
         const user = await getAuthUser(request, env);
         if (!user) return json({ error: '未登录' }, 401, h);
         const rows = await env.DB.prepare(
-          `SELECT t.id, t.title, t.tag, t.status, t.created_at,
+          `SELECT t.id, t.title, t.tag, t.status, COALESCE(t.anonymous, 0) AS anonymous, t.created_at,
                   (SELECT COUNT(*) FROM replies r WHERE r.thread_id = t.id AND r.status = 'visible') AS reply_count,
                   (SELECT COUNT(*) FROM likes l WHERE l.thread_id = t.id) AS like_count
            FROM threads t WHERE t.user_id = ? ORDER BY t.id DESC LIMIT 100`
@@ -567,7 +602,7 @@ const api = {
         const user = await getAuthUser(request, env);
         if (!user) return json({ error: '未登录' }, 401, h);
         const rows = await env.DB.prepare(
-          `SELECT t.id, t.title, substr(t.content, 1, 120) AS excerpt, t.tag, t.nickname, t.pinned, t.featured, COALESCE(t.views, 0) AS views, t.user_id AS author_id, t.created_at,
+          `SELECT t.id, t.title, substr(t.content, 1, 120) AS excerpt, t.tag, t.nickname, t.pinned, t.featured, COALESCE(t.views, 0) AS views, COALESCE(t.anonymous, 0) AS anonymous, t.user_id AS author_id, t.created_at,
                   f.created_at AS fav_at,
                   (SELECT COUNT(*) FROM replies r WHERE r.thread_id = t.id AND r.status = 'visible') AS reply_count,
                   (SELECT COUNT(*) FROM likes l WHERE l.thread_id = t.id) AS like_count,
@@ -577,7 +612,10 @@ const api = {
            ORDER BY f.created_at DESC LIMIT 100`
         ).bind(user.id).all();
         const fBlocked = await getBlockedIds(env, user.id);
-        const favList = (rows.results || []).filter(function (x) { return !x.author_id || fBlocked.indexOf(x.author_id) === -1; });
+        const favList = (rows.results || []).filter(function (x) { return !x.author_id || fBlocked.indexOf(x.author_id) === -1; }).map(function (x) {
+          if (x.anonymous) { x.nickname = '匿名同学'; x.author_id = null; }
+          return x;
+        });
         return json({ list: favList }, 200, h);
       }
 
@@ -727,6 +765,41 @@ const api = {
         return json({ ok: true }, 200, h);
       }
 
+      // ---------- 关注 ----------
+      let fm = path.match(/^\/api\/users\/(\d+)\/follow$/);
+      if (request.method === 'POST' && fm) {
+        const uid = parseInt(fm[1], 10);
+        const user = await getAuthUser(request, env);
+        if (!user) return json({ error: '请先登录' }, 401, h);
+        if (uid === user.id) return json({ error: '不能关注自己' }, 400, h);
+        const target = await env.DB.prepare('SELECT id FROM users WHERE id = ?').bind(uid).first();
+        if (!target) return json({ error: '用户不存在' }, 404, h);
+        const exist = await env.DB.prepare('SELECT 1 AS x FROM follows WHERE follower_id = ? AND following_id = ?').bind(user.id, uid).first();
+        if (exist) await env.DB.prepare('DELETE FROM follows WHERE follower_id = ? AND following_id = ?').bind(user.id, uid).run();
+        else {
+          await env.DB.prepare('INSERT OR IGNORE INTO follows (follower_id, following_id, created_at) VALUES (?, ?, ?)').bind(user.id, uid, now).run();
+          try {
+            const dn = user.nickname || user.username;
+            await addNotification(env, uid, 'system', { from_user_id: user.id, text: dn + ' 关注了你' });
+          } catch (e) {}
+        }
+        const c = await env.DB.prepare('SELECT COUNT(*) AS c FROM follows WHERE following_id = ?').bind(uid).first();
+        const mutual = await isMutualFollow(env, user.id, uid);
+        return json({ ok: true, following: !exist, mutual: mutual, follower_count: (c && c.c) || 0 }, 200, h);
+      }
+      if (request.method === 'GET' && path === '/api/me/following') {
+        const user = await getAuthUser(request, env);
+        if (!user) return json({ error: '请先登录' }, 401, h);
+        const rows = await env.DB.prepare(
+          `SELECT u.id, u.username, COALESCE(u.nickname, '') AS nickname, COALESCE(u.avatar, '') AS avatar, COALESCE(u.bio, '') AS bio, COALESCE(u.title, '') AS title, f.created_at AS followed_at,
+                  CASE WHEN EXISTS (SELECT 1 FROM follows b WHERE b.follower_id = u.id AND b.following_id = ?) THEN 1 ELSE 0 END AS mutual,
+                  (SELECT COUNT(*) FROM messages m WHERE m.read_at IS NULL AND m.from_id = u.id AND m.to_id = ?) AS unread
+           FROM follows f JOIN users u ON u.id = f.following_id
+           WHERE f.follower_id = ? ORDER BY f.created_at DESC LIMIT 200`
+        ).bind(user.id, user.id, user.id).all();
+        return json({ list: rows.results || [] }, 200, h);
+      }
+
       // ---------- 个人黑名单 ----------
       let bm = path.match(/^\/api\/users\/(\d+)\/block$/);
       if (request.method === 'POST' && bm) {
@@ -763,7 +836,10 @@ const api = {
         for (const msg of (rows.results || [])) {
           const other = msg.from_id === user.id ? msg.to_id : msg.from_id;
           if (blockedByMe.indexOf(other) !== -1) continue;
-          if (!map[other]) map[other] = { user_id: other, last_text: msg.content, last_at: msg.created_at, last_from_me: msg.from_id === user.id, unread: 0 };
+          if (!map[other]) {
+            if (!(await isMutualFollow(env, user.id, other))) continue;
+            map[other] = { user_id: other, last_text: msg.content, last_at: msg.created_at, last_from_me: msg.from_id === user.id, unread: 0 };
+          }
           if (msg.to_id === user.id && !msg.read_at) map[other].unread++;
         }
         const list = [];
@@ -788,8 +864,11 @@ const api = {
         const blk = await env.DB.prepare('SELECT 1 AS x FROM blocks WHERE blocker_id = ? AND blocked_id = ?').bind(otherId, user.id).first();
         const iBlocked = blockedByMe.indexOf(otherId) !== -1;
         const blockedMe = !!blk;
+        const mutual = await isMutualFollow(env, user.id, otherId);
+        const iFollow = !!(await env.DB.prepare('SELECT 1 AS x FROM follows WHERE follower_id = ? AND following_id = ?').bind(user.id, otherId).first());
+        const followsMe = !!(await env.DB.prepare('SELECT 1 AS x FROM follows WHERE follower_id = ? AND following_id = ?').bind(otherId, user.id).first());
         let rows = { results: [] };
-        if (!iBlocked && !blockedMe) {
+        if (!iBlocked && !blockedMe && mutual) {
           await env.DB.prepare("UPDATE messages SET read_at = ? WHERE from_id = ? AND to_id = ? AND read_at IS NULL").bind(now, otherId, user.id).run();
           rows = await env.DB.prepare(
             'SELECT id, from_id, to_id, content, read_at, created_at FROM messages WHERE (from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?) ORDER BY id ASC LIMIT 300'
@@ -801,6 +880,8 @@ const api = {
           user: { id: other.id, username: other.username, nickname: other.nickname || '', avatar: other.avatar || '' },
           messages: rows.results || [],
           i_blocked: iBlocked, blocked_me: blockedMe,
+          mutual: mutual, i_follow: iFollow, follows_me: followsMe,
+          need_mutual: (!iBlocked && !blockedMe && !mutual),
           consent: cons ? { id: cons.id, by_me: cons.consenter_id === user.id, created_at: cons.created_at, expires_at: cons.expires_at } : null
         }, 200, h);
       }
@@ -816,6 +897,9 @@ const api = {
         if (blockedByMe.indexOf(otherId) !== -1) return json({ error: '你已拉黑对方，取消拉黑后才能私聊' }, 403, h);
         const blk = await env.DB.prepare('SELECT 1 AS x FROM blocks WHERE blocker_id = ? AND blocked_id = ?').bind(otherId, user.id).first();
         if (blk) return json({ error: '对方已拉黑你，无法发送私聊' }, 403, h);
+        if (!(await isMutualFollow(env, user.id, otherId))) {
+          return json({ error: '互相关注后才能私聊，先去对方主页点个关注，等对方回关吧～' }, 403, h);
+        }
         const body = await readJson(request);
         const content = clean(body.content);
         if (!content) return json({ error: '消息不能为空' }, 400, h);
@@ -899,6 +983,26 @@ const api = {
         return json({ notifications: nn, messages: mm, total: nn + mm }, 200, h);
       }
 
+      // ---------- 侵权 / 违法不良信息举报（公开提交，需要图形验证码）----------
+      if (request.method === 'POST' && path === '/api/complaints') {
+        const body = await readJson(request);
+        if (!(await verifyCaptcha(env, body.captchaId, body.captchaCode))) {
+          return json({ error: '图形验证码错误或已过期，请点击图片换一张重试' }, 400, h);
+        }
+        const type = clean(body.type).slice(0, 20) || '其他';
+        if (['侵权投诉', '违法不良信息', '隐私泄露', '其他'].indexOf(type) === -1) return json({ error: '举报类型不对' }, 400, h);
+        const target = clean(body.target).slice(0, 300);
+        const description = clean(body.description).slice(0, 1000);
+        const contact = clean(body.contact).slice(0, 100);
+        if (!target) return json({ error: '请填写涉及的帖子链接、标题或用户' }, 400, h);
+        if (description.length < 5) return json({ error: '请把情况写清楚一些（至少 5 个字）' }, 400, h);
+        const recent = await env.DB.prepare('SELECT COUNT(*) AS c FROM complaints WHERE ip_hash = ? AND created_at > ?').bind(iph, new Date(Date.now() - 86400000).toISOString()).first();
+        if ((recent && recent.c) >= 10) return json({ error: '今天提交的举报太多了，请明天再试' }, 429, h);
+        const res = await env.DB.prepare('INSERT INTO complaints (type, target, description, contact, ip_hash, status, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)')
+          .bind(type, target, description, contact, iph, now).run();
+        return json({ ok: true, id: res.meta.last_row_id }, 201, h);
+      }
+
       // ---------- 管理接口 ----------
       if (path.startsWith('/api/admin/')) {
         if (!env.ADMIN_TOKEN) return json({ error: '管理员口令未配置：请在 Worker 设置里添加 Secret：ADMIN_TOKEN' }, 503, h);
@@ -908,7 +1012,10 @@ const api = {
 
       if (request.method === 'GET' && path === '/api/admin/threads') {
         const rows = await env.DB.prepare(
-          `SELECT t.id, t.title, t.tag, t.nickname, t.status, t.pinned, t.featured, t.bg_color, t.created_at,
+          `SELECT t.id, t.title, t.tag, t.nickname, t.status, t.pinned, t.featured, t.bg_color, COALESCE(t.anonymous, 0) AS anonymous,
+                  COALESCE((SELECT u.username FROM users u WHERE u.id = t.user_id), '') AS author_username,
+                  COALESCE((SELECT u.nickname FROM users u WHERE u.id = t.user_id), '') AS author_nickname,
+                  t.created_at,
                   (SELECT COUNT(*) FROM replies r WHERE r.thread_id = t.id AND r.status = 'visible') AS reply_count,
                   (SELECT COUNT(*) FROM replies r WHERE r.thread_id = t.id AND r.status = 'pending') AS pending_replies,
                   (SELECT COUNT(*) FROM reports rp WHERE rp.target_type = 'thread' AND rp.target_id = t.id AND rp.handled = 0) AS report_count
@@ -920,10 +1027,16 @@ const api = {
       m = path.match(/^\/api\/admin\/thread\/(\d+)$/);
       if (request.method === 'GET' && m) {
         const id = parseInt(m[1], 10);
-        const thread = await env.DB.prepare('SELECT id, title, content, tag, nickname, status, pinned, featured, created_at FROM threads WHERE id = ?').bind(id).first();
+        const thread = await env.DB.prepare(
+          `SELECT t.id, t.title, t.content, t.tag, t.nickname, t.status, t.pinned, t.featured, t.created_at, COALESCE(t.anonymous, 0) AS anonymous, t.user_id,
+                  COALESCE(u.username, '') AS author_username, COALESCE(u.nickname, '') AS author_nickname
+           FROM threads t LEFT JOIN users u ON u.id = t.user_id WHERE t.id = ?`
+        ).bind(id).first();
         if (!thread) return json({ error: '帖子不存在' }, 404, h);
         const replies = await env.DB.prepare(
-          'SELECT id, thread_id, content, nickname, reply_to, status, created_at FROM replies WHERE thread_id = ? ORDER BY id ASC'
+          `SELECT r.id, r.thread_id, r.content, r.nickname, r.reply_to, r.status, r.created_at, COALESCE(r.anonymous, 0) AS anonymous, r.user_id,
+                  COALESCE(u.username, '') AS author_username, COALESCE(u.nickname, '') AS author_nickname
+           FROM replies r LEFT JOIN users u ON u.id = r.user_id WHERE r.thread_id = ? ORDER BY r.id ASC`
         ).bind(id).all();
         return json({ thread, replies: replies.results || [] }, 200, h);
       }
@@ -935,6 +1048,7 @@ const api = {
         const status = clean(body.status);
         if (!['visible', 'hidden', 'deleted'].includes(status)) return json({ error: '状态不对' }, 400, h);
         await env.DB.prepare('UPDATE threads SET status = ? WHERE id = ?').bind(status, id).run();
+        await logSecurity(request, env, 'thread_status', 'thread#' + id + ' -> ' + status);
         return json({ ok: true }, 200, h);
       }
 
@@ -958,6 +1072,7 @@ const api = {
         const status = clean(body.status);
         if (!['visible', 'hidden', 'deleted'].includes(status)) return json({ error: '状态不对' }, 400, h);
         await env.DB.prepare('UPDATE replies SET status = ? WHERE id = ?').bind(status, id).run();
+        await logSecurity(request, env, 'reply_status', 'reply#' + id + ' -> ' + status);
         return json({ ok: true }, 200, h);
       }
 
@@ -989,6 +1104,7 @@ const api = {
         const v = clean(body.review_mode);
         if (!['on', 'off'].includes(v)) return json({ error: '参数不对' }, 400, h);
         await setSetting(env, 'review_mode', v);
+        await logSecurity(request, env, 'settings_review', 'review_mode -> ' + v);
         return json({ ok: true, review_mode: v }, 200, h);
       }
 
@@ -1009,6 +1125,7 @@ const api = {
         const reason = clean(body.reason).slice(0, 100);
         await env.DB.prepare('INSERT INTO bans (ip_hash, until, reason, created_at) VALUES (?, ?, ?, ?)')
           .bind(row.ip_hash, until, reason, now).run();
+        await logSecurity(request, env, 'ban', targetType + '#' + targetId + ' days=' + days + ' reason=' + reason);
         return json({ ok: true, until }, 201, h);
       }
 
@@ -1052,9 +1169,29 @@ const api = {
         const msgs = await env.DB.prepare('SELECT id, from_id, to_id, content, read_at, created_at FROM messages WHERE (from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?) ORDER BY id ASC LIMIT 500')
           .bind(cons.user_a, cons.user_b, cons.user_b, cons.user_a).all();
         await env.DB.prepare('UPDATE chat_consents SET last_viewed_at = ?, view_count = view_count + 1 WHERE id = ?').bind(now, cid).run();
+        await logSecurity(request, env, 'chat_log_view', 'consent#' + cid + ' users ' + cons.user_a + '-' + cons.user_b + ' msgs=' + ((msgs.results || []).length));
         cons.view_count = (cons.view_count || 0) + 1;
         cons.last_viewed_at = now;
         return json({ consent: cons, user_a: ua, user_b: ub, messages: msgs.results || [] }, 200, h);
+      }
+
+      // ----- 侵权/违法举报管理 -----
+      if (request.method === 'GET' && path === '/api/admin/complaints') {
+        const rows = await env.DB.prepare('SELECT id, type, target, description, contact, status, created_at, handled_at FROM complaints ORDER BY status ASC, id DESC LIMIT 200').all();
+        return json({ list: rows.results || [] }, 200, h);
+      }
+      let cpm = path.match(/^\/api\/admin\/complaint\/(\d+)\/handled$/);
+      if (request.method === 'POST' && cpm) {
+        const id = parseInt(cpm[1], 10);
+        await env.DB.prepare('UPDATE complaints SET status = 1, handled_at = ? WHERE id = ?').bind(now, id).run();
+        await logSecurity(request, env, 'complaint_handled', 'complaint#' + id);
+        return json({ ok: true }, 200, h);
+      }
+
+      // ----- 安全日志 -----
+      if (request.method === 'GET' && path === '/api/admin/security-logs') {
+        const rows = await env.DB.prepare('SELECT id, admin_id, admin_name, action, detail, ip, created_at FROM security_logs ORDER BY id DESC LIMIT 200').all();
+        return json({ list: rows.results || [] }, 200, h);
       }
 
       // ----- 账号管理 -----
@@ -1117,7 +1254,9 @@ const api = {
         await env.DB.prepare('DELETE FROM devices WHERE user_id = ?').bind(uid).run();
         await env.DB.prepare('DELETE FROM login_logs WHERE user_id = ?').bind(uid).run();
         await env.DB.prepare('DELETE FROM allowed_devices WHERE user_id = ?').bind(uid).run();
+        await env.DB.prepare('DELETE FROM follows WHERE follower_id = ? OR following_id = ?').bind(uid, uid).run();
         await env.DB.prepare('DELETE FROM users WHERE id = ?').bind(uid).run();
+        await logSecurity(request, env, 'user_purge', 'user#' + uid + ' ' + (target.username || '') + ' threads=' + ((tRes && tRes.meta && tRes.meta.changes) || 0));
         const hiddenCount = tRes && tRes.meta && tRes.meta.changes ? tRes.meta.changes : 0;
         const anonCount = rRes && rRes.meta && rRes.meta.changes ? rRes.meta.changes : 0;
         return json({ ok: true, threads: hiddenCount, replies: anonCount }, 200, h);
@@ -1153,6 +1292,7 @@ const api = {
         if (role === 'user' && me && me.id === uid) return json({ error: '不能取消自己的管理员身份' }, 400, h);
         await env.DB.prepare('UPDATE users SET role = ? WHERE id = ?').bind(role, uid).run();
         if (role === 'user') await env.DB.prepare("UPDATE users SET title = '' WHERE id = ?").bind(uid).run();
+        await logSecurity(request, env, 'user_role', 'user#' + uid + ' -> ' + role);
         return json({ ok: true }, 200, h);
       }
 
@@ -1204,6 +1344,7 @@ const api = {
         await env.DB.prepare('DELETE FROM replies WHERE thread_id = ?').bind(tid).run();
         await env.DB.prepare('DELETE FROM likes WHERE thread_id = ?').bind(tid).run();
         await env.DB.prepare('DELETE FROM threads WHERE id = ?').bind(tid).run();
+        await logSecurity(request, env, 'thread_purge', 'thread#' + tid);
         return json({ ok: true }, 200, h);
       }
 
@@ -1484,6 +1625,26 @@ function defaultNickname(iph) {
   return '晚风#' + String(n).padStart(3, '0');
 }
 
+// 管理员操作安全日志（留存备查，不随账号注销删除）
+async function logSecurity(request, env, action, detail) {
+  try {
+    const me = await getAuthUser(request, env);
+    const who = me ? (me.username || ('#' + me.id)) : 'ADMIN_TOKEN';
+    await env.DB.prepare('INSERT INTO security_logs (admin_id, admin_name, action, detail, ip, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .bind(me ? me.id : null, who, String(action || '').slice(0, 60), String(detail || '').slice(0, 300), clientIp(request), new Date().toISOString()).run();
+  } catch (e) {}
+}
+
+// 是否互相关注（私聊前提）
+async function isMutualFollow(env, a, b) {
+  try {
+    const r1 = await env.DB.prepare('SELECT 1 AS x FROM follows WHERE follower_id = ? AND following_id = ?').bind(a, b).first();
+    if (!r1) return false;
+    const r2 = await env.DB.prepare('SELECT 1 AS x FROM follows WHERE follower_id = ? AND following_id = ?').bind(b, a).first();
+    return !!r2;
+  } catch (e) { return false; }
+}
+
 // 我拉黑的用户 id 列表（用于过滤帖子/回复/私聊）
 async function getBlockedIds(env, userId) {
   try {
@@ -1513,7 +1674,8 @@ async function getTags(env) {
 
 async function reviewOn(env) {
   const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'review_mode'").first();
-  return !!(row && row.value === 'on');
+  // 默认开启先审后发：只有管理员在后台显式设置为 off 才关闭
+  return !(row && row.value === 'off');
 }
 
 async function setSetting(env, key, value) {
@@ -1754,7 +1916,7 @@ async function seoPage(request, env) {
     let rows = [];
     try {
       const r = await env.DB.prepare(
-        "SELECT t.id, t.title, substr(t.content, 1, 140) AS excerpt, t.tag, t.nickname, t.pinned, t.featured, COALESCE(t.views, 0) AS views, t.created_at, t.bg_color, " +
+        "SELECT t.id, t.title, substr(t.content, 1, 140) AS excerpt, t.tag, t.nickname, COALESCE(t.anonymous, 0) AS anonymous, t.pinned, t.featured, COALESCE(t.views, 0) AS views, t.created_at, t.bg_color, " +
         "(SELECT COUNT(*) FROM replies rp WHERE rp.thread_id = t.id AND rp.status = 'visible') AS reply_count, " +
         "(SELECT COUNT(*) FROM likes l WHERE l.thread_id = t.id) AS like_count " +
         "FROM threads t WHERE t.status = 'visible' ORDER BY t.pinned DESC, t.id DESC LIMIT 20"
@@ -1769,7 +1931,7 @@ async function seoPage(request, env) {
       cards += '<a class="thread-card" href="/t/' + t.id + '"' + bg + '>'
         + '<h2 class="title">' + (t.pinned ? '<span class="badge-pin">置顶</span>' : '') + (t.featured ? '<span class="badge-feature">精华</span>' : '') + escHtml(t.title) + '</h2>'
         + '<div class="excerpt">' + escHtml(t.excerpt) + '</div>'
-        + '<div class="meta"><span class="tag-pill">' + escHtml(t.tag) + '</span><span>' + escHtml(t.nickname || '无主') + '</span><span>' + escHtml(String(t.created_at || '').slice(0, 10)) + '</span><span>👁 ' + (t.views || 0) + '</span><span class="likes">👍 ' + (t.like_count || 0) + '</span><span class="replies">💬 ' + (t.reply_count || 0) + '</span></div></a>';
+        + '<div class="meta"><span class="tag-pill">' + escHtml(t.tag) + '</span><span>' + escHtml(t.anonymous ? '匿名同学' : (t.nickname || '无主')) + '</span><span>' + escHtml(String(t.created_at || '').slice(0, 10)) + '</span><span>👁 ' + (t.views || 0) + '</span><span class="likes">👍 ' + (t.like_count || 0) + '</span><span class="replies">💬 ' + (t.reply_count || 0) + '</span></div></a>';
     }
     const headers1 = new Headers(res.headers);
     headers1.set('Cache-Control', 'no-store, max-age=0');
@@ -1787,9 +1949,9 @@ async function seoPage(request, env) {
     if (!id) return env.ASSETS.fetch(request);
     let t = null, replies = [];
     try {
-      t = await env.DB.prepare("SELECT id, title, content, tag, nickname, created_at, bg_color, pinned, featured FROM threads WHERE id = ? AND status = 'visible'").bind(id).first();
+      t = await env.DB.prepare("SELECT id, title, content, tag, nickname, created_at, bg_color, pinned, featured, COALESCE(anonymous, 0) AS anonymous FROM threads WHERE id = ? AND status = 'visible'").bind(id).first();
       if (t) {
-        const rr = await env.DB.prepare("SELECT content, nickname, created_at FROM replies WHERE thread_id = ? AND status = 'visible' ORDER BY id ASC LIMIT 20").bind(id).all();
+        const rr = await env.DB.prepare("SELECT content, nickname, created_at, COALESCE(anonymous, 0) AS anonymous FROM replies WHERE thread_id = ? AND status = 'visible' ORDER BY id ASC LIMIT 20").bind(id).all();
         replies = rr.results || [];
       }
     } catch (e) {}
@@ -1815,12 +1977,12 @@ async function seoPage(request, env) {
       + '<meta name="twitter:card" content="summary_large_image">'
       + '<meta name="twitter:image" content="' + escHtml(ogImg) + '">'
       + '<link rel="image_src" href="' + escHtml(ogImg) + '">'
-      + '<script type="application/ld+json">' + JSON.stringify({ '@context': 'https://schema.org', '@type': 'DiscussionForumPosting', headline: t.title, text: String(t.content || '').slice(0, 500), datePublished: t.created_at, url: canon, author: { '@type': 'Person', name: t.nickname || '无主' } }).replace(/</g, '\\u003c') + '</script>';
+      + '<script type="application/ld+json">' + JSON.stringify({ '@context': 'https://schema.org', '@type': 'DiscussionForumPosting', headline: t.title, text: String(t.content || '').slice(0, 500), datePublished: t.created_at, url: canon, author: { '@type': 'Person', name: t.anonymous ? '匿名同学' : (t.nickname || '无主') } }).replace(/</g, '\\u003c') + '</script>';
     const bgStyle = (t.bg_color && /^#[0-9a-fA-F]{6}$/.test(t.bg_color)) ? ' style="background:' + t.bg_color + ';border-color:' + t.bg_color + '"' : '';
     const repliesHtml = replies.map(function (r) {
-      return '<div class="reply"><div class="r-text">' + escHtml(r.content) + '</div><div class="r-meta">' + escHtml(r.nickname || '无主') + ' · ' + escHtml(String(r.created_at || '').slice(0, 10)) + '</div></div>';
+      return '<div class="reply"><div class="r-text">' + escHtml(r.content) + '</div><div class="r-meta">' + escHtml(r.anonymous ? '匿名同学' : (r.nickname || '无主')) + ' · ' + escHtml(String(r.created_at || '').slice(0, 10)) + '</div></div>';
     }).join('');
-    const article = '<article class="post"' + bgStyle + '><div class="meta"><span class="tag-pill">' + escHtml(t.tag) + '</span><span>楼主：' + escHtml(t.nickname || '无主') + '</span><span>' + escHtml(String(t.created_at || '').slice(0, 10)) + '</span></div><h2>' + (t.pinned ? '<span class="badge-pin">置顶</span>' : '') + (t.featured ? '<span class="badge-feature">精华</span>' : '') + escHtml(t.title) + '</h2><div class="body">' + escHtml(t.content) + '</div></article><div class="reply-head"><h3>全部回复（' + replies.length + '）</h3></div><div class="replies">' + repliesHtml + '</div>';
+    const article = '<article class="post"' + bgStyle + '><div class="meta"><span class="tag-pill">' + escHtml(t.tag) + '</span><span>楼主：' + escHtml(t.anonymous ? '匿名同学' : (t.nickname || '无主')) + '</span><span>' + escHtml(String(t.created_at || '').slice(0, 10)) + '</span></div><h2>' + (t.pinned ? '<span class="badge-pin">置顶</span>' : '') + (t.featured ? '<span class="badge-feature">精华</span>' : '') + escHtml(t.title) + '</h2><div class="body">' + escHtml(t.content) + '</div></article><div class="reply-head"><h3>全部回复（' + replies.length + '）</h3></div><div class="replies">' + repliesHtml + '</div>';
     // 头部元信息用字符串替换（比 HTMLRewriter 的 head.append 更稳），正文用 HTMLRewriter 注入
     let html = await res.text();
     html = html.replace(/<title>[\s\S]*?<\/title>/i, '<title>' + escHtml(pageTitle) + '</title>');

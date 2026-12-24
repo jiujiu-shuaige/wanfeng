@@ -87,6 +87,18 @@
       </div>
 
       <div class="admin-box collapsed">
+        <h3>📮 投诉与举报</h3>
+        <div class="snapshot" style="margin-bottom:8px">来自「投诉与举报中心」的侵权 / 违法不良信息 / 隐私泄露举报（无需登录也能提交，已做验证码和限流）。</div>
+        <div id="complaintList"><div class="loading" style="padding:10px 0">加载中…</div></div>
+      </div>
+
+      <div class="admin-box collapsed">
+        <h3>🛡️ 安全日志</h3>
+        <div class="snapshot" style="margin-bottom:8px">管理员重要操作留痕（删帖、封禁、改角色、彻底注销、查看私聊记录、处理举报等），至少留存 6 个月。</div>
+        <div id="secLogList"><div class="loading" style="padding:10px 0">加载中…</div></div>
+      </div>
+
+      <div class="admin-box collapsed">
         <h3>📊 发起投票</h3>
         <div class="snapshot" style="margin-bottom:8px">只有管理员能发起。发布后会作为一条帖子出现在首页（分类：投票）。</div>
         <label for="pollTitle">投票标题</label>
@@ -147,6 +159,8 @@
       var tagListEl = document.getElementById('tagList');
       var tagMsgEl = document.getElementById('tagMsg');
       var consentListEl = document.getElementById('consentList');
+      var complaintListEl = document.getElementById('complaintList');
+      var secLogListEl = document.getElementById('secLogList');
       var usersEl = document.getElementById('users');
       var userDetailEl = document.getElementById('userDetail');
       var replyBox = document.getElementById('replyBox');
@@ -251,7 +265,7 @@
             var pendingBadge = t.pending_replies ? ' <span class="st hidden">待审回复 ' + t.pending_replies + '</span>' : '';
             return '<div class="admin-row">' +
               '<div class="grow"><b>#' + t.id + '</b> ' + pinBadge + featBadge + WF.esc(t.title) + report + pendingBadge +
-                '<div class="snapshot">' + WF.esc(t.tag) + ' · ' + WF.esc(t.nickname) + ' · ' + WF.esc(WF.fmtTime(t.created_at)) + ' · 回复 ' + (t.reply_count || 0) + '　<span class="st ' + t.status + '">' + (STATUS_TEXT[t.status] || t.status) + '</span></div></div>' +
+                '<div class="snapshot">' + WF.esc(t.tag) + ' · ' + WF.esc(t.nickname) + (t.anonymous ? ' <span class="st hidden">匿名帖</span>' : '') + (t.author_username ? '（账号 ' + WF.esc(t.author_username) + '）' : '') + ' · ' + WF.esc(WF.fmtTime(t.created_at)) + ' · 回复 ' + (t.reply_count || 0) + '　<span class="st ' + t.status + '">' + (STATUS_TEXT[t.status] || t.status) + '</span></div></div>' +
               '<div class="ops">' +
                 '<button class="btn small" data-act="viewReplies" data-id="' + t.id + '">回复</button>' +
                 '<a class="btn small" href="thread.html?id=' + t.id + '" target="_blank">查看</a>' +
@@ -279,7 +293,7 @@
           if (!replies.length) { replyList.innerHTML = '<div class="empty" style="padding:14px 0">这条帖子还没有回复</div>'; return; }
           replyList.innerHTML = replies.map(function (r, idx) {
             return '<div class="admin-row">' +
-              '<div class="grow"><b>#' + (idx + 1) + '</b> ' + WF.esc(r.nickname) + '　<span class="st ' + r.status + '">' + (STATUS_TEXT[r.status] || r.status) + '</span>' +
+              '<div class="grow"><b>#' + (idx + 1) + '</b> ' + WF.esc(r.nickname) + (r.anonymous ? ' <span class="st hidden">匿名</span>' : '') + (r.author_username ? ' <span class="snapshot">（账号 ' + WF.esc(r.author_username) + '）</span>' : '') + '　<span class="st ' + r.status + '">' + (STATUS_TEXT[r.status] || r.status) + '</span>' +
                 '<div class="snapshot">' + WF.esc(r.content) + '　·　' + WF.esc(WF.fmtTime(r.created_at)) + '</div></div>' +
               '<div class="ops">' + statusBtns('reply', r.id, r.status) + '</div>' +
             '</div>';
@@ -312,6 +326,35 @@
           await loadTags();
         } catch (e) { tagMsgEl.textContent = e.message; tagMsgEl.className = 'form-msg err'; }
       });
+
+      async function loadComplaints() {
+        if (!complaintListEl) return;
+        try {
+          var data = await adminApi('/api/admin/complaints');
+          var list = data.list || [];
+          if (!list.length) { complaintListEl.innerHTML = '<div class="snapshot" style="padding:8px 0">暂时没有投诉/举报。</div>'; return; }
+          complaintListEl.innerHTML = list.map(function (c) {
+            return '<div class="admin-row"><div class="grow"><b>#' + c.id + ' [' + WF.esc(c.type) + '] ' + WF.esc(c.target) + '</b> ' +
+              (c.status ? '<span class="st visible">已处理</span>' : '<span class="st pending">待处理</span>') +
+              '<div class="snapshot" style="white-space:pre-wrap">' + WF.esc(c.description) + '</div>' +
+              '<div class="snapshot">' + WF.esc(WF.fmtTime(c.created_at)) + (c.contact ? ' · 联系方式：' + WF.esc(c.contact) : '') + (c.handled_at ? ' · 处理于 ' + WF.esc(WF.fmtTime(c.handled_at)) : '') + '</div></div>' +
+              '<div class="ops">' + (c.status ? '' : '<button class="btn small primary" data-act="complaintHandled" data-id="' + c.id + '">标为已处理</button>') + '</div></div>';
+          }).join('');
+        } catch (e) { complaintListEl.innerHTML = '<div class="snapshot">' + WF.esc(e.message) + '</div>'; }
+      }
+
+      async function loadSecLogs() {
+        if (!secLogListEl) return;
+        try {
+          var data = await adminApi('/api/admin/security-logs');
+          var list = data.list || [];
+          if (!list.length) { secLogListEl.innerHTML = '<div class="snapshot" style="padding:8px 0">还没有安全日志。</div>'; return; }
+          secLogListEl.innerHTML = list.map(function (g) {
+            return '<div class="admin-row"><div class="grow"><b>' + WF.esc(g.action) + '</b> <span class="snapshot">' + WF.esc(g.detail || '') + '</span>' +
+              '<div class="snapshot">' + WF.esc(g.admin_name || '未知管理员') + ' · ' + WF.esc(WF.fmtTime(g.created_at)) + (g.ip ? ' · IP ' + WF.esc(g.ip) : '') + '</div></div></div>';
+          }).join('');
+        } catch (e) { secLogListEl.innerHTML = '<div class="snapshot">' + WF.esc(e.message) + '</div>'; }
+      }
 
       var CONSENT_CLOSED = false;
       async function loadConsents() {
@@ -606,7 +649,7 @@
       }
 
       async function refreshAll() {
-        await Promise.all([loadSettings(), loadBans(), loadUsers(), loadPolls(), loadTags(), loadConsents(), loadReports(), loadThreads()]);
+        await Promise.all([loadSettings(), loadBans(), loadUsers(), loadPolls(), loadTags(), loadConsents(), loadComplaints(), loadSecLogs(), loadReports(), loadThreads()]);
         if (openThreadId) await loadReplies(openThreadId);
       }
 
@@ -689,6 +732,9 @@
             openColorPicker(btn.getAttribute('data-id'), btn.getAttribute('data-bg') || '', null);
           } else if (act === 'viewChatLog') {
             await viewChatLog(btn.getAttribute('data-cid'));
+          } else if (act === 'complaintHandled') {
+            await adminApi('/api/admin/complaint/' + btn.getAttribute('data-id') + '/handled', 'POST');
+            await refreshAll();
           } else if (act === 'purge') {
             if (!confirm('⚠️ 彻底删除后无法恢复！\n帖子、回复、图片、投票、点赞、举报记录都会被永久删除。\n确定继续吗？')) return;
             var pc = prompt('请输入「彻底删除」四个字确认：', '');

@@ -66,7 +66,7 @@
     <div class="modal">
       <button class="close" id="closeCompose" aria-label="关闭">×</button>
       <h3>✏️ 发新帖</h3>
-      <p class="hint">匿名发帖，昵称不填会给你分配一个「晚风#xxx」。发出去之前先想三秒：这话当面说合适吗？</p>
+      <p class="hint">选择是否显示账号名：勾选「匿名发布」后，前台只显示「匿名同学」、不显示昵称和主页链接，但管理员后台仍能看到作者。发出去之前先想三秒：这话当面说合适吗？</p>
 
       <label for="fTitle">标题</label>
       <input type="text" id="fTitle" maxlength="60" placeholder="一句话说清楚，2～60 字">
@@ -81,6 +81,7 @@
           <div class="who-line" id="fWho">未登录</div>
         </div>
       </div>
+      <label class="anon-check"><input type="checkbox" id="fAnon" checked> 匿名发布（不显示账号名；管理员后台仍可见作者）</label>
 
       <label for="fContent">内容</label>
       <textarea id="fContent" rows="6" placeholder="想说的话写在这里……"></textarea>
@@ -394,7 +395,7 @@
         try {
           var res = await WF.api('/api/posts', {
             method: 'POST',
-            body: { title: title, content: content, tag: fTag.value, images: selectedImages }
+            body: { title: title, content: content, tag: fTag.value, images: selectedImages, anonymous: document.getElementById('fAnon').checked ? 1 : 0 }
           });
           if (res.pending) {
             fMsg.textContent = '已提交！站长审核通过后才会显示在首页。';

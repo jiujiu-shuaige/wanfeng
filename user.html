@@ -75,10 +75,15 @@
                   '<span><b>' + (d.threadCount || 0) + '</b> 篇帖子</span>' +
                   '<span><b>' + (d.replyCount || 0) + '</b> 条回复</span>' +
                   '<span><b>' + (d.likeCount || 0) + '</b> 个获赞</span>' +
+                  '<span><b>' + (u.follower_count || 0) + '</b> 粉丝</span>' +
+                  '<span><b>' + (u.following_count || 0) + '</b> 关注</span>' +
                 '</div>' +
               '</div>' +
               (isMe ? '<a class="btn" href="me.html">我的账号</a>' : '') +
-              ((meData && meData.user && !isMe) ? '<div class="ops" style="display:flex;flex-direction:column;gap:8px"><button class="btn primary small" id="dmBtn" type="button">💬 私聊</button><button class="btn small" id="blkBtn" type="button">🚫 拉黑</button></div>' : '') +
+              ((meData && meData.user && !isMe) ? '<div class="ops" style="display:flex;flex-direction:column;gap:8px">' +
+                '<button class="btn small ' + (u.following ? '' : 'primary') + '" id="followBtn" type="button">' + (u.following ? '已关注' : '＋ 关注') + '</button>' +
+                '<button class="btn primary small" id="dmBtn" type="button">💬 私聊' + ((u.following && u.follows_me) ? '' : '（需互关）') + '</button>' +
+                '<button class="btn small" id="blkBtn" type="button">🚫 拉黑</button></div>' : '') +
             '</div>' +
             '<div class="reply-head"><h3>TA 的帖子 <span class="count">（' + (d.threads || []).length + '）</span></h3></div>' +
             '<div class="thread-list" id="userThreads"></div>' +
@@ -87,6 +92,19 @@
 
           contentEl.innerHTML = html;
 
+          var followB = document.getElementById('followBtn');
+          if (followB) followB.addEventListener('click', async function () {
+            try {
+              var res = await WF.api('/api/users/' + u.id + '/follow', { method: 'POST' });
+              followB.textContent = res.following ? '已关注' : '＋ 关注';
+              followB.classList.toggle('primary', !res.following);
+              var dm2 = document.getElementById('dmBtn');
+              if (dm2) dm2.textContent = '💬 私聊' + (res.mutual ? '' : '（需互关）');
+              if (res.following && res.mutual) alert('你们已互相关注，现在可以私聊啦～');
+              else if (res.following) alert('已关注，等对方回关后就可以私聊了');
+              else alert('已取消关注');
+            } catch (e) { alert(e.message); if (e.status === 401) location.href = 'login.html?next=' + encodeURIComponent('user.html?id=' + uid); }
+          });
           var dmB = document.getElementById('dmBtn');
           if (dmB) dmB.addEventListener('click', function () { location.href = 'inbox.html?chat=' + encodeURIComponent(u.id); });
           var blkB = document.getElementById('blkBtn');

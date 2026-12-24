@@ -167,7 +167,21 @@
       if (y) y.textContent = new Date().getFullYear();
       if (window.WF && window.WF.injectThemeToggle) window.WF.injectThemeToggle();
       if (window.WF && window.WF.injectNavExtras) window.WF.injectNavExtras();
+      if (window.WF && window.WF.injectFooterLinks) window.WF.injectFooterLinks();
       if (window.WF && window.WF.injectMobileNav) window.WF.injectMobileNav();
+    },
+
+    // 每个页面底部统一加：隐私政策 / 用户协议 / 投诉举报 / 帮助中心
+    injectFooterLinks: function () {
+      var footers = document.querySelectorAll('footer');
+      if (!footers.length) return;
+      for (var i = 0; i < footers.length; i++) {
+        if (footers[i].querySelector('.footer-links')) continue;
+        var div = document.createElement('div');
+        div.className = 'footer-links';
+        div.innerHTML = '<a href="privacy.html">隐私政策与未成年人保护</a> · <a href="terms.html">用户协议与免责声明</a> · <a href="report.html">投诉与举报</a> · <a href="help.html">帮助中心</a>';
+        footers[i].appendChild(div);
+      }
     },
 
     // 顶栏加「消息」「帮助」入口，并刷新未读红点

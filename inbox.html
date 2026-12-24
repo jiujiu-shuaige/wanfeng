@@ -48,8 +48,10 @@
     <div id="chatPane" hidden>
       <div class="chat-layout">
         <div class="chat-side" id="convSide">
-          <div class="chat-side-head">私聊会话</div>
-          <div id="convList"><div class="loading">加载中…</div></div>
+          <div class="chat-side-sec">👥 我关注的人</div>
+          <div id="followList"><div class="loading" style="padding:6px 0">加载中…</div></div>
+          <div class="chat-side-sec">💬 最近私聊</div>
+          <div id="convList"><div class="loading" style="padding:6px 0">加载中…</div></div>
         </div>
         <div class="chat-main" id="chatMain">
           <div class="empty">选择左侧会话开始聊天，或在同学的主页点「私聊」</div>
@@ -80,7 +82,7 @@
         notifPane.hidden = tab !== 'notif';
         chatPane.hidden = tab !== 'chat';
         if (tab === 'notif') { loadNotifs(); stopChatPoll(); }
-        else { loadConvs(); startChatPoll(); }
+        else { loadFollows(); loadConvs(); startChatPoll(); }
       }
       tabsEl.addEventListener('click', function (e) {
         var b = e.target.closest('button[data-tab]');
@@ -141,6 +143,34 @@
         try { await WF.api('/api/me/notifications/read', { method: 'POST', body: {} }); WF.refreshInboxBadge(); loadNotifs(); } catch (e) { alert(e.message); }
       });
 
+      // ---------- 我关注的人（带简单信息，右侧直接对话）----------
+      async function loadFollows() {
+        var el = document.getElementById('followList');
+        if (!el) return;
+        try {
+          var d = await WF.api('/api/me/following');
+          var list = d.list || [];
+          if (!list.length) {
+            el.innerHTML = '<div class="snapshot" style="padding:6px 8px">还没有关注任何人。去同学主页点「关注」，互相关注后就能私聊啦～</div>';
+            return;
+          }
+          el.innerHTML = '';
+          list.forEach(function (u) {
+            var item = document.createElement('div');
+            item.className = 'follow-item' + (currentChat === u.id ? ' active' : '');
+            var name = u.nickname || u.username || ('#' + u.id);
+            var initial = (name || '?').slice(0, 1).toUpperCase();
+            var av = u.avatar ? '<span class="f-avatar"><img src="' + WF.esc(u.avatar) + '" alt=""></span>' : '<span class="f-avatar">' + WF.esc(initial) + '</span>';
+            item.innerHTML = av + '<div class="grow"><div class="follow-name">' + WF.esc(name) +
+              (u.mutual ? ' <span class="mutual-tag">互关</span>' : ' <span class="not-mutual-tag">未回关</span>') +
+              (u.unread ? ' <span class="nav-badge" style="position:static">' + u.unread + '</span>' : '') + '</div>' +
+              '<div class="follow-bio">' + WF.esc(u.bio || (u.mutual ? '点击开始私聊' : '互相关注后才能私聊')) + '</div></div>';
+            item.addEventListener('click', function () { openChat(u.id); });
+            el.appendChild(item);
+          });
+        } catch (e) { el.innerHTML = '<div class="snapshot" style="padding:6px 8px">' + WF.esc(e.message) + '</div>'; }
+      }
+
       // ---------- 私聊 ----------
       async function loadConvs() {
         var el = document.getElementById('convList');
@@ -177,6 +207,7 @@
         try { history.replaceState(null, '', 'inbox.html?chat=' + currentChat); } catch (e) {}
         var main = document.getElementById('chatMain');
         main.innerHTML = '<div class="loading">加载中…</div>';
+        loadFollows();
         loadConvs();
         await loadChatMsgs(false);
         startChatPoll();
@@ -195,10 +226,15 @@
             var mine = m.from_id === myId;
             return '<div class="msg-row ' + (mine ? 'mine' : 'theirs') + '"><div class="msg-bubble">' + WF.esc(m.content) + '</div><div class="msg-time">' + WF.esc(WF.fmtTime(m.created_at)) + '</div></div>';
           }).join('') : '<div class="empty" style="padding:26px 0">还没有消息，打个招呼吧～</div>';
+          if (d.need_mutual) {
+            msgsHtml = '<div class="chat-need-mutual"><p>你们还没有<b>互相关注</b>，暂时不能私聊。<br>去 TA 的主页点「关注」，等 TA 回关后就可以聊天啦～</p>' +
+              '<a class="btn primary small" href="user.html?id=' + encodeURIComponent(u.id) + '">去 TA 的主页' + (d.i_follow ? '（已关注，等回关）' : '') + '</a></div>';
+          }
 
           var inputHtml = '';
           if (d.i_blocked) inputHtml = '<div class="chat-blocked">你已拉黑对方，取消拉黑后才能私聊。</div>';
           else if (d.blocked_me) inputHtml = '<div class="chat-blocked">对方已拉黑你，无法发送私聊。</div>';
+          else if (d.need_mutual) inputHtml = '';
           else {
             inputHtml = '<div class="chat-input-row"><textarea id="chatInput" rows="2" maxlength="300" placeholder="说点什么…（不能发链接/图片，请勿透露个人信息）"></textarea><button type="button" class="btn primary" id="chatSend">发送</button></div>';
           }

@@ -129,7 +129,7 @@ const api = {
           if (x.anonymous) { x.nickname = '匿名同学'; x.author_id = null; x.author_title = ''; x.author_role = 'user'; }
           return x;
         });
-        const cacheH = Object.assign({}, h, { 'Cache-Control': 'public, max-age=5, stale-while-revalidate=20' });
+        const cacheH = Object.assign({}, h, { 'Cache-Control': 'public, max-age=15, stale-while-revalidate=60' });
         const resp = json({ list, total, page, limit, hasMore: offset + list.length < total }, 200, cacheH);
         if (cache && useCache) { try { await cache.put(cacheKey, resp.clone()); } catch (e) {} }
         return resp;

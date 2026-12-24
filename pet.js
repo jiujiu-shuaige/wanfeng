@@ -81,7 +81,10 @@
     yawn: { fw: 240, fh: 260, cols: 10, n: 30, ms: [200, 200, 265, 130, 130, 130, 130, 130, 130, 130, 130, 130, 215, 130, 130, 130, 195, 240, 195, 130, 130, 195, 185, 130, 130, 130, 130, 130, 130, 315], ax: 122, ay: 236.5, s: 0.75, dx: 0, dy: -5 }
   };
   var IMG = {};
-  var NAMES = ['sit', 'lid', 'sleep', 'held', 'meow', 'wind', 'smile', 'bonk', 'tail', 'yawn'];
+  // 首屏只加载坐姿+眨眼（约 25KB）；其余动作/表情等空闲时再按需慢慢加载（约 740KB），不拖慢页面
+  var NAMES = ['sit', 'lid'];
+  var LAZY = ['meow', 'bonk', 'sleep', 'smile', 'tail', 'wind', 'yawn'];
+  var lazyStarted = false, lazyIdx = 0;
 
   function loadImg(name) {
     return new Promise(function (res) {
@@ -113,6 +116,7 @@
   }
   function drawSheet(name, start, now) {
     var m = A[name];
+    if (!IMG[name]) { state = 'sit'; return true; }
     var t = now - start, acc = 0, idx = m.n - 1;
     for (var i = 0; i < m.n; i++) {
       acc += m.ms[i];
@@ -163,12 +167,28 @@
     fidgetAt = Date.now() + 7000 + Math.random() * 6000;
     nextYawnAt = Date.now() + 25000 + Math.random() * 15000;
   }
+  function loadLazyNow() {
+    if (lazyStarted) return;
+    lazyStarted = true;
+    (function next() {
+      if (lazyIdx >= LAZY.length) return;
+      var n = LAZY[lazyIdx++];
+      loadImg(n).then(function (im) {
+        IMG[n] = im;
+        setTimeout(next, 100);
+      });
+    })();
+  }
   function startAction(name, bubbleText, bubbleMs) {
+    if (bubbleText) say(bubbleText, bubbleMs || 1700);
+    if (!IMG[name] && name !== 'sit') {
+      loadLazyNow();
+      return; // 动作素材还没加载好：先出气泡，保持坐姿
+    }
     state = name;
     animStart = Date.now();
     lastInteract = Date.now();
     pet.classList.remove('sleeping');
-    if (bubbleText) say(bubbleText, bubbleMs || 1700);
   }
   function startMeow(bubbleText, bubbleMs) {
     popHeart();
@@ -323,7 +343,9 @@
 
   // 拖动 / 点击（可拖到页面任意位置，位置会记住）
   var drag = null;
+  canvas.addEventListener('pointerenter', loadLazyNow);
   canvas.addEventListener('pointerdown', function (e) {
+    loadLazyNow();
     if (e.button !== undefined && e.button !== 0) return;
     var r = pet.getBoundingClientRect();
     drag = { id: e.pointerId, startX: e.clientX, startY: e.clientY, origLeft: r.left, origTop: r.top, moved: false };
@@ -385,7 +407,7 @@
     say('小黑回来啦～', 1700);
   });
 
-  // 加载素材后启动
+  // 加载首屏素材后启动，其余动作空闲时再慢慢加载
   Promise.all(NAMES.map(loadImg)).then(function (arr) {
     NAMES.forEach(function (n, i) { IMG[n] = arr[i]; });
     if (!IMG.sit) return;
@@ -393,5 +415,6 @@
     if (!pet.classList.contains('wf-hidden')) {
       setTimeout(function () { if (!pet.classList.contains('wf-hidden') && state === 'sit') say('喵～我是小黑', 2200); }, 1400);
     }
+    setTimeout(loadLazyNow, 1800);
   });
 })();

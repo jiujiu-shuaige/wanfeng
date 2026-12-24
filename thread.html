@@ -125,6 +125,7 @@
               '<span class="tag-pill">' + WF.esc(t.tag) + '</span>' +
               '<span>楼主：' + (t.author_id ? '<a class="user-link" href="user.html?id=' + encodeURIComponent(t.author_id) + '">' + WF.esc(t.nickname) + '</a>' : WF.esc(t.nickname)) + (t.author_title ? '<span class="title-badge">' + WF.esc(t.author_title) + '</span>' : '') + '</span>' +
               '<span>' + WF.esc(WF.fmtTime(t.created_at)) + '</span>' +
+              '<span title="浏览量">👁 ' + (t.views || 0) + '</span>' +
             '</div>' +
             '<h2>' + badges + WF.esc(t.title) + '</h2>' +
             '<div class="body">' + WF.esc(t.content) + '</div>' +
@@ -132,6 +133,7 @@
             '<div id="pollBox" class="poll-box" hidden></div>' +
             '<div class="actions">' +
               ((currentUser && t.author_id === currentUser.id && t.tag !== '投票') ? '<button class="link-btn" id="editTagBtn">修改分区</button>' : '') +
+              ((currentUser && t.author_id && t.author_id !== currentUser.id) ? '<button class="link-btn" id="dmAuthor">私聊楼主</button><button class="link-btn" id="blockAuthor">拉黑楼主</button>' : '') +
               '<button class="btn small fav-btn' + (t.favorited ? ' faved' : '') + '" id="favBtn" title="' + (t.favorited ? '点击取消收藏' : '收藏帖子') + '">' + (t.favorited ? '★ 已收藏 ' : '☆ 收藏 ') + '<span id="favCount">' + (t.favorite_count || 0) + '</span></button>' +
               '<button class="btn small like-btn' + (t.liked ? ' liked' : '') + '" id="likeBtn">' + (t.liked ? '❤️ 已赞 ' : '👍 赞 ') + '<span id="likeCount">' + (t.like_count || 0) + '</span></button>' +
               '<button class="link-btn" id="shareLink">🔗 复制链接</button>' +
@@ -248,6 +250,7 @@
               '<div class="r-text">' + WF.esc(r.content) + '</div>' +
               (r.images && r.images.length ? '<div class="post-images reply-images">' + r.images.map(function (im) { return '<a class="post-img" target="_blank" rel="noopener" href="' + WF.esc(im.url) + '"><img loading="lazy" src="' + WF.esc(im.thumbUrl || im.url) + '" alt="回复图片"></a>'; }).join('') + '</div>' : '') +
               '<div class="r-actions">' +
+                ((currentUser && r.author_id && r.author_id !== currentUser.id) ? '<button class="link-btn" data-dm="' + r.author_id + '">私聊</button><button class="link-btn" data-block="' + r.author_id + '" data-name="' + WF.esc(r.nickname || '') + '">拉黑</button>' : '') +
                 '<button class="link-btn" data-quote="' + r.id + '">回复</button>' +
                 '<button class="link-btn danger" data-report="' + r.id + '">举报</button>' +
               '</div>';
@@ -255,6 +258,12 @@
           });
           repliesEl.querySelectorAll('[data-report]').forEach(function (b) {
             b.addEventListener('click', function () { report('reply', parseInt(b.getAttribute('data-report'), 10)); });
+          });
+          repliesEl.querySelectorAll('[data-dm]').forEach(function (b) {
+            b.addEventListener('click', function () { location.href = 'inbox.html?chat=' + encodeURIComponent(b.getAttribute('data-dm')); });
+          });
+          repliesEl.querySelectorAll('[data-block]').forEach(function (b) {
+            b.addEventListener('click', function () { toggleBlock(b.getAttribute('data-block'), b.getAttribute('data-name')); });
           });
           repliesEl.querySelectorAll('[data-quote]').forEach(function (b) {
             b.addEventListener('click', function () {
@@ -321,6 +330,20 @@
           var text = '【' + t.title + '】\n' + (excerpt ? excerpt + (String(t.content || '').length > 80 ? '…' : '') + '\n' : '') + shareUrl;
           copyText(text, '帖子文字和链接已复制～');
         });
+
+        // 私聊楼主 / 拉黑楼主
+        function toggleBlock(uid, name) {
+          if (!currentUser) { alert('请先登录'); location.href = loginUrl; return; }
+          if (!confirm('确定拉黑 / 取消拉黑「' + (name || ('#' + uid)) + '」吗？\n拉黑后你将看不到对方发的帖子和回复，对方也不能和你私聊。')) return;
+          WF.api('/api/users/' + uid + '/block', { method: 'POST' }).then(function (res) {
+            alert(res.blocked ? '已拉黑，刷新后生效' : '已取消拉黑');
+            load();
+          }).catch(function (e) { alert(e.message); });
+        }
+        var dmAuthorBtn = document.getElementById('dmAuthor');
+        if (dmAuthorBtn) dmAuthorBtn.addEventListener('click', function () { location.href = 'inbox.html?chat=' + encodeURIComponent(t.author_id); });
+        var blockAuthorBtn = document.getElementById('blockAuthor');
+        if (blockAuthorBtn) blockAuthorBtn.addEventListener('click', function () { toggleBlock(t.author_id, t.nickname); });
 
         document.getElementById('reportThread').addEventListener('click', function () { report('thread', t.id); });
 

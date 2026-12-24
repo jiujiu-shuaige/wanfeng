@@ -11,7 +11,10 @@
   <meta property="og:title" content="晚风入五中 · 五中人的校园树洞">
   <meta property="og:description" content="五中人的校园树洞：匿名发帖、带图分享、投票互动、点歌寻物、学习交流。">
   <meta property="og:url" content="https://wanfengjiu.top/">
-  <meta name="twitter:card" content="summary">
+  <meta property="og:image" content="https://wanfengjiu.top/share-cover.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="https://wanfengjiu.top/share-cover.png">
+  <link rel="image_src" href="https://wanfengjiu.top/share-cover.png">
   <link rel="alternate" type="application/rss+xml" title="晚风入五中 RSS" href="/rss.xml">
   <link rel="stylesheet" href="style.css">
   <script>try{if(localStorage.getItem('wf_theme')==='dark')document.documentElement.setAttribute('data-theme','dark');}catch(e){}</script>
@@ -158,6 +161,7 @@
               '<span>' + WF.esc(p.nickname) + (p.author_title ? '<span class="title-badge">' + WF.esc(p.author_title) + '</span>' : '') + '</span>' +
               '<span>' + WF.esc(WF.fmtTime(p.created_at)) + '</span>' +
               (p.image_count ? '<span>🖼 ' + p.image_count + '</span>' : '') +
+              '<span title="浏览量">👁 ' + (p.views || 0) + '</span>' +
               '<span class="likes">👍 ' + (p.like_count || 0) + '</span>' +
               '<span class="replies">💬 ' + (p.reply_count || 0) + '</span>' +
             '</div>';

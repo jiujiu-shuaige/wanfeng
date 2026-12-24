@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>消息中心 · 晚风入五中</title>
+  <meta name="description" content="晚风入五中消息中心：查看回复通知、系统通知与私聊消息。">
+  <link rel="stylesheet" href="style.css">
+  <script>try{if(localStorage.getItem('wf_theme')==='dark')document.documentElement.setAttribute('data-theme','dark');}catch(e){}</script>
+</head>
+<body>
+  <div class="topbar">
+    <div class="inner">
+      <a class="brand" href="index.html">
+        <div class="moon"></div>
+        <div>
+          <h1 data-site-name>晚风入五中</h1>
+          <div class="sub" data-site-slogan>校园贴吧 · 匿名发帖 · 自由回复</div>
+        </div>
+      </a>
+      <nav class="nav">
+        <a href="index.html">首页</a>
+        <a href="inbox.html" class="on">消息</a>
+        <div class="auth-box" data-auth-box></div>
+      </nav>
+    </div>
+  </div>
+
+  <div class="wrap">
+    <div class="inbox-tabs" id="inboxTabs">
+      <button type="button" data-tab="notif" class="active">📬 通知</button>
+      <button type="button" data-tab="chat">💬 私聊</button>
+    </div>
+
+    <div id="notifPane">
+      <div class="toolbar">
+        <div class="chips" id="notifChips">
+          <button type="button" class="chip active" data-f="all">全部</button>
+          <button type="button" class="chip" data-f="reply">回复我的</button>
+          <button type="button" class="chip" data-f="message">私聊</button>
+          <button type="button" class="chip" data-f="system">系统</button>
+        </div>
+        <button type="button" class="btn small" id="readAllBtn">全部标为已读</button>
+      </div>
+      <div id="notifList"><div class="loading">加载中…</div></div>
+    </div>
+
+    <div id="chatPane" hidden>
+      <div class="chat-layout">
+        <div class="chat-side" id="convSide">
+          <div class="chat-side-head">私聊会话</div>
+          <div id="convList"><div class="loading">加载中…</div></div>
+        </div>
+        <div class="chat-main" id="chatMain">
+          <div class="empty">选择左侧会话开始聊天，或在同学的主页点「私聊」</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="config.js"></script>
+  <script>if (location.protocol === 'file:') document.write('<script src="demo.js"><\/script>');</script>
+  <script src="api.js"></script>
+  <script>
+    (function () {
+      WF.applySite();
+      var tab = 'notif';
+      var notifFilter = 'all';
+      var currentChat = null;
+      var chatTimer = null;
+      var myId = null;
+
+      var tabsEl = document.getElementById('inboxTabs');
+      var notifPane = document.getElementById('notifPane');
+      var chatPane = document.getElementById('chatPane');
+
+      function switchTab(t) {
+        tab = t === 'chat' ? 'chat' : 'notif';
+        tabsEl.querySelectorAll('button[data-tab]').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-tab') === tab); });
+        notifPane.hidden = tab !== 'notif';
+        chatPane.hidden = tab !== 'chat';
+        if (tab === 'notif') { loadNotifs(); stopChatPoll(); }
+        else { loadConvs(); startChatPoll(); }
+      }
+      tabsEl.addEventListener('click', function (e) {
+        var b = e.target.closest('button[data-tab]');
+        if (b) switchTab(b.getAttribute('data-tab'));
+      });
+
+      function notifIcon(t) { return t === 'reply' ? '💬' : t === 'message' ? '✉️' : '📢'; }
+
+      async function loadNotifs() {
+        var el = document.getElementById('notifList');
+        try {
+          var d = await WF.api('/api/me/notifications?filter=' + encodeURIComponent(notifFilter));
+          var list = d.list || [];
+          if (!list.length) {
+            el.innerHTML = '<div class="empty">' + (notifFilter === 'all' ? '信箱空空的～ 有人回复你或给你发私聊时会出现在这里' : '这个分类下暂时没有消息') + '</div>';
+            return;
+          }
+          el.innerHTML = '';
+          list.forEach(function (n) {
+            var row = document.createElement('div');
+            row.className = 'notif-row' + (n.read_at ? '' : ' unread');
+            var fromName = n.from_nickname || n.from_username || (n.type === 'system' ? '系统' : '无主');
+            var initial = (fromName || '?').slice(0, 1).toUpperCase();
+            var avatar = n.from_avatar
+              ? '<span class="avatar has-img notif-avatar"><img src="' + WF.esc(n.from_avatar) + '" alt=""></span>'
+              : '<span class="avatar notif-avatar">' + WF.esc(initial) + '</span>';
+            row.innerHTML = '<span class="notif-icon">' + notifIcon(n.type) + '</span>' + avatar +
+              '<div class="grow"><div class="notif-text">' + WF.esc(n.text) + '</div>' +
+              '<div class="snapshot">' + WF.esc(WF.fmtTime(n.created_at)) + (n.read_at ? '' : ' · <b class="unread-dot">未读</b>') + '</div></div>';
+            row.addEventListener('click', async function () {
+              try { await WF.api('/api/me/notifications/read', { method: 'POST', body: { id: n.id } }); } catch (e) {}
+              row.classList.remove('unread');
+              WF.refreshInboxBadge();
+              if (n.type === 'message' && n.from_user_id) {
+                switchTab('chat');
+                openChat(n.from_user_id);
+              } else if (n.thread_id) {
+                location.href = 'thread.html?id=' + encodeURIComponent(n.thread_id);
+              } else {
+                loadNotifs();
+              }
+            });
+            el.appendChild(row);
+          });
+        } catch (e) {
+          el.innerHTML = '<div class="empty">' + WF.esc(e.message) + '</div>';
+        }
+      }
+
+      document.getElementById('notifChips').addEventListener('click', function (e) {
+        var b = e.target.closest('button[data-f]');
+        if (!b) return;
+        notifFilter = b.getAttribute('data-f');
+        document.querySelectorAll('#notifChips .chip').forEach(function (x) { x.classList.toggle('active', x === b); });
+        loadNotifs();
+      });
+      document.getElementById('readAllBtn').addEventListener('click', async function () {
+        try { await WF.api('/api/me/notifications/read', { method: 'POST', body: {} }); WF.refreshInboxBadge(); loadNotifs(); } catch (e) { alert(e.message); }
+      });
+
+      // ---------- 私聊 ----------
+      async function loadConvs() {
+        var el = document.getElementById('convList');
+        try {
+          var d = await WF.api('/api/me/conversations');
+          var list = d.list || [];
+          if (!list.length) {
+            el.innerHTML = '<div class="snapshot" style="padding:12px">还没有私聊。在同学主页或帖子回复旁点「私聊」开始～</div>';
+            return;
+          }
+          el.innerHTML = '';
+          list.forEach(function (c) {
+            var item = document.createElement('div');
+            item.className = 'conv-item' + (currentChat === c.user_id ? ' active' : '');
+            var name = c.nickname || c.username || ('#' + c.user_id);
+            item.innerHTML = '<div class="grow"><div class="conv-name">' + WF.esc(name) + (c.unread ? ' <span class="nav-badge" style="position:static">' + c.unread + '</span>' : '') + '</div>' +
+              '<div class="snapshot conv-last">' + (c.last_from_me ? '我：' : '') + WF.esc(c.last_text || '') + '</div></div>' +
+              '<div class="snapshot conv-time">' + WF.esc(WF.fmtTime(c.last_at)) + '</div>';
+            item.addEventListener('click', function () { openChat(c.user_id); });
+            el.appendChild(item);
+          });
+        } catch (e) { el.innerHTML = '<div class="snapshot" style="padding:12px">' + WF.esc(e.message) + '</div>'; }
+      }
+
+      function stopChatPoll() { if (chatTimer) { clearInterval(chatTimer); chatTimer = null; } }
+      function startChatPoll() {
+        stopChatPoll();
+        chatTimer = setInterval(function () { if (tab === 'chat' && currentChat && !document.hidden) loadChatMsgs(true); }, 4000);
+      }
+
+      async function openChat(uid) {
+        currentChat = parseInt(uid, 10) || null;
+        if (!currentChat) return;
+        try { history.replaceState(null, '', 'inbox.html?chat=' + currentChat); } catch (e) {}
+        var main = document.getElementById('chatMain');
+        main.innerHTML = '<div class="loading">加载中…</div>';
+        loadConvs();
+        await loadChatMsgs(false);
+        startChatPoll();
+      }
+
+      async function loadChatMsgs(silent) {
+        if (!currentChat) return;
+        var main = document.getElementById('chatMain');
+        try {
+          var d = await WF.api('/api/messages/' + currentChat);
+          if (currentChat !== d.user.id) return;
+          var u = d.user;
+          var name = u.nickname || u.username;
+          var msgs = d.messages || [];
+          var msgsHtml = msgs.length ? msgs.map(function (m) {
+            var mine = m.from_id === myId;
+            return '<div class="msg-row ' + (mine ? 'mine' : 'theirs') + '"><div class="msg-bubble">' + WF.esc(m.content) + '</div><div class="msg-time">' + WF.esc(WF.fmtTime(m.created_at)) + '</div></div>';
+          }).join('') : '<div class="empty" style="padding:26px 0">还没有消息，打个招呼吧～</div>';
+
+          var inputHtml = '';
+          if (d.i_blocked) inputHtml = '<div class="chat-blocked">你已拉黑对方，取消拉黑后才能私聊。</div>';
+          else if (d.blocked_me) inputHtml = '<div class="chat-blocked">对方已拉黑你，无法发送私聊。</div>';
+          else {
+            inputHtml = '<div class="chat-input-row"><textarea id="chatInput" rows="2" maxlength="300" placeholder="说点什么…（不能发链接/图片，请勿透露个人信息）"></textarea><button type="button" class="btn primary" id="chatSend">发送</button></div>';
+          }
+          var consentHtml;
+          if (d.consent) {
+            consentHtml = '<span class="consent-on">✅ 已同意管理员调取本会话（至 ' + WF.esc(WF.fmtTime(d.consent.expires_at)) + '）</span>' + (d.consent.by_me ? ' <button type="button" class="link-btn" id="consentRevoke">撤回同意</button>' : '');
+          } else {
+            consentHtml = '<button type="button" class="link-btn" id="consentBtn">同意管理员调取本会话记录（用于举报/处理）</button>';
+          }
+          main.innerHTML =
+            '<div class="chat-head"><a class="chat-peer" href="user.html?id=' + encodeURIComponent(u.id) + '">' + WF.esc(name) + '</a>' +
+            '<span class="snapshot">私聊内容仅你们双方可见</span></div>' +
+            '<div class="chat-msgs" id="chatMsgs">' + msgsHtml + '</div>' +
+            '<div class="chat-safety">🔒 管理员默认看不到聊天内容，只有<b>至少一方同意</b>后才能调取（可撤回）；请勿透露真实姓名/联系方式/住址，不要单独见面。</div>' +
+            '<div class="chat-consent">' + consentHtml + '</div>' + inputHtml;
+
+          var box = document.getElementById('chatMsgs');
+          if (box && !silent) box.scrollTop = box.scrollHeight;
+          if (box) setTimeout(function () { box.scrollTop = box.scrollHeight; }, 50);
+
+          var sendBtn = document.getElementById('chatSend');
+          if (sendBtn) {
+            var sendMsg = async function () {
+              var inp = document.getElementById('chatInput');
+              var text = (inp.value || '').trim();
+              if (!text) return;
+              sendBtn.disabled = true;
+              try {
+                await WF.api('/api/messages/' + currentChat, { method: 'POST', body: { content: text } });
+                inp.value = '';
+                await loadChatMsgs(true);
+                loadConvs();
+              } catch (e) { alert(e.message); sendBtn.disabled = false; }
+            };
+            sendBtn.addEventListener('click', sendMsg);
+            document.getElementById('chatInput').addEventListener('keydown', function (e) {
+              if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMsg(); }
+            });
+          }
+          var consentBtn = document.getElementById('consentBtn');
+          if (consentBtn) {
+            consentBtn.addEventListener('click', async function () {
+              if (!confirm('确定同意管理员调取你和「' + name + '」的本次会话记录吗？\n同意 7 天内有效，期间管理员可凭此查看聊天内容；你可以随时撤回同意。')) return;
+              var reason = prompt('同意原因（选填，例如：对方骚扰我，申请管理员处理）：', '');
+              if (reason === null) return;
+              try {
+                await WF.api('/api/messages/' + currentChat + '/consent', { method: 'POST', body: { reason: reason } });
+                alert('已同意，管理员可凭此查看本次会话记录（7 天内有效，可撤回）');
+                await loadChatMsgs(true);
+              } catch (e) { alert(e.message); }
+            });
+          }
+          var revokeBtn = document.getElementById('consentRevoke');
+          if (revokeBtn) {
+            revokeBtn.addEventListener('click', async function () {
+              if (!confirm('确定撤回同意吗？撤回后管理员将无法再查看本次会话记录。')) return;
+              try {
+                await WF.api('/api/messages/' + currentChat + '/consent/revoke', { method: 'POST' });
+                alert('已撤回同意');
+                await loadChatMsgs(true);
+              } catch (e) { alert(e.message); }
+            });
+          }
+          WF.refreshInboxBadge();
+        } catch (e) {
+          if (!silent) main.innerHTML = '<div class="empty">' + WF.esc(e.message) + '</div>';
+        }
+      }
+
+      // 启动
+      (async function () {
+        WF.renderAuthBox();
+        var me = await WF.getMe(true);
+        if (!me || !me.user) {
+          location.href = 'login.html?next=' + encodeURIComponent('inbox.html' + (WF.param('chat') ? '?chat=' + WF.param('chat') : ''));
+          return;
+        }
+        myId = me.user.id;
+        var chatUid = WF.param('chat');
+        if (chatUid) {
+          switchTab('chat');
+          openChat(chatUid);
+        } else {
+          switchTab('notif');
+        }
+        if (WF.refreshInboxBadge) WF.refreshInboxBadge();
+      })();
+    })();
+  </script>
+  <script src="pet.js"></script>
+</body>
+</html>

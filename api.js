@@ -166,7 +166,47 @@
       var y = document.getElementById('year');
       if (y) y.textContent = new Date().getFullYear();
       if (window.WF && window.WF.injectThemeToggle) window.WF.injectThemeToggle();
+      if (window.WF && window.WF.injectNavExtras) window.WF.injectNavExtras();
       if (window.WF && window.WF.injectMobileNav) window.WF.injectMobileNav();
+    },
+
+    // 顶栏加「消息」「帮助」入口，并刷新未读红点
+    injectNavExtras: function () {
+      var nav = document.querySelector('.topbar .nav');
+      if (nav) {
+        var authBox = nav.querySelector('.auth-box');
+        var msg = document.getElementById('wfInboxLink') || nav.querySelector('a[href="inbox.html"]');
+        if (!msg) {
+          msg = document.createElement('a');
+          msg.href = 'inbox.html';
+          if (authBox) nav.insertBefore(msg, authBox); else nav.appendChild(msg);
+        }
+        msg.id = 'wfInboxLink';
+        msg.innerHTML = '💬 消息<span class="nav-badge" id="wfInboxBadge" hidden></span>';
+        var help = document.getElementById('wfHelpLink') || nav.querySelector('a[href="help.html"]');
+        if (!help) {
+          help = document.createElement('a');
+          help.href = 'help.html';
+          help.id = 'wfHelpLink';
+          help.textContent = '帮助';
+          if (authBox) nav.insertBefore(help, authBox); else nav.appendChild(help);
+        }
+      }
+      window.WF.refreshInboxBadge();
+    },
+
+    refreshInboxBadge: function () {
+      var token = window.WF.getToken();
+      var badge = document.getElementById('wfInboxBadge');
+      if (!badge) return;
+      if (!token) { badge.hidden = true; return; }
+      window.WF.api('/api/me/inbox/count').then(function (d) {
+        var n = (d && d.total) || 0;
+        if (n > 0) { badge.textContent = n > 99 ? '99+' : String(n); badge.hidden = false; }
+        else { badge.hidden = true; }
+        var mb = document.getElementById('wfMobBadge');
+        if (mb) { if (n > 0) { mb.textContent = n > 99 ? '99+' : String(n); mb.hidden = false; } else mb.hidden = true; }
+      }).catch(function () {});
     },
 
     // 顶栏夜间模式开关
@@ -201,13 +241,14 @@
       var nav = document.createElement('nav');
       nav.id = 'wfMobileNav';
       nav.className = 'mobile-nav';
-      nav.innerHTML = '<button type="button" data-nav="home">🏠 首页</button><button type="button" data-nav="back">← 上一步</button><button type="button" data-nav="me">👤 我的</button>';
+      nav.innerHTML = '<button type="button" data-nav="home">🏠 首页</button><button type="button" data-nav="inbox">💬 消息<span class="nav-badge mob" id="wfMobBadge" hidden></span></button><button type="button" data-nav="back">← 上一步</button><button type="button" data-nav="me">👤 我的</button>';
       document.body.appendChild(nav);
       nav.addEventListener('click', function (e) {
         var b = e.target.closest('button[data-nav]');
         if (!b) return;
         var k = b.getAttribute('data-nav');
         if (k === 'home') location.href = 'index.html';
+        else if (k === 'inbox') location.href = window.WF.getToken() ? 'inbox.html' : 'login.html?next=inbox.html';
         else if (k === 'me') location.href = window.WF.getToken() ? 'me.html' : 'login.html?next=me.html';
         else { if (history.length > 1) history.back(); else location.href = 'index.html'; }
       });

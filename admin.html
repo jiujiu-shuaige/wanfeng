@@ -81,6 +81,12 @@
       </div>
 
       <div class="admin-box collapsed">
+        <h3>🔐 私聊记录调取</h3>
+        <div class="snapshot" style="margin-bottom:8px">管理员默认<b>看不到</b>任何私聊内容。只有<b>至少一方用户同意</b>（在「消息 → 私聊」里点「同意管理员调取」）才会出现在这里，同意 7 天内有效、可撤回；每次查看都会留痕（查看次数/时间）。</div>
+        <div id="consentList"><div class="loading" style="padding:10px 0">加载中…</div></div>
+      </div>
+
+      <div class="admin-box collapsed">
         <h3>📊 发起投票</h3>
         <div class="snapshot" style="margin-bottom:8px">只有管理员能发起。发布后会作为一条帖子出现在首页（分类：投票）。</div>
         <label for="pollTitle">投票标题</label>
@@ -140,6 +146,7 @@
       var pollListEl = document.getElementById('pollList');
       var tagListEl = document.getElementById('tagList');
       var tagMsgEl = document.getElementById('tagMsg');
+      var consentListEl = document.getElementById('consentList');
       var usersEl = document.getElementById('users');
       var userDetailEl = document.getElementById('userDetail');
       var replyBox = document.getElementById('replyBox');
@@ -306,6 +313,184 @@
         } catch (e) { tagMsgEl.textContent = e.message; tagMsgEl.className = 'form-msg err'; }
       });
 
+      var CONSENT_CLOSED = false;
+      async function loadConsents() {
+        if (!consentListEl) return;
+        try {
+          var data = await adminApi('/api/admin/chat-consents');
+          var list = data.list || [];
+          var now = new Date().toISOString();
+          if (!list.length) { consentListEl.innerHTML = '<div class="snapshot" style="padding:8px 0">暂时没有任何用户同意调取私聊记录。</div>'; return; }
+          consentListEl.innerHTML = list.map(function (c) {
+            var active = !c.revoked_at && c.expires_at > now;
+            var state = c.revoked_at ? '<span class="st deleted">已撤回</span>' : (c.expires_at > now ? '<span class="st visible">生效中</span>' : '<span class="st hidden">已过期</span>');
+            var aName = c.a_nickname || c.a_username || ('#' + c.user_a);
+            var bName = c.b_nickname || c.b_username || ('#' + c.user_b);
+            var cName = c.consenter_nickname || c.consenter_username || ('#' + c.consenter_id);
+            return '<div class="admin-row"><div class="grow"><b>' + WF.esc(aName) + ' ↔ ' + WF.esc(bName) + '</b> ' + state +
+              '<div class="snapshot">同意人：' + WF.esc(cName) + ' · 同意时间 ' + WF.esc(WF.fmtTime(c.created_at)) + ' · 有效期至 ' + WF.esc(WF.fmtTime(c.expires_at)) +
+              (c.reason ? ' · 原因：' + WF.esc(c.reason) : '') + '</div>' +
+              (c.last_viewed_at ? '<div class="snapshot">已被查看 ' + (c.view_count || 0) + ' 次 · 最近 ' + WF.esc(WF.fmtTime(c.last_viewed_at)) + '</div>' : '') +
+              '</div><div class="ops">' + (active ? '<button class="btn small primary" data-act="viewChatLog" data-cid="' + c.id + '">查看聊天记录</button>' : '') + '</div></div>';
+          }).join('');
+        } catch (e) { consentListEl.innerHTML = '<div class="snapshot">' + WF.esc(e.message) + '</div>'; }
+      }
+
+      function closeAnyModal() {
+        var m = document.getElementById('wfAdminModal');
+        if (m) m.remove();
+      }
+      async function viewChatLog(cid) {
+        try {
+          var d = await adminApi('/api/admin/chat-log?consentId=' + encodeURIComponent(cid));
+          var ua = d.user_a || {}, ub = d.user_b || {};
+          var msgs = d.messages || [];
+          var who = {};
+          who[ua.id] = ua.nickname || ua.username || ('#' + ua.id);
+          who[ub.id] = ub.nickname || ub.username || ('#' + ub.id);
+          var rows = msgs.length ? msgs.map(function (m) {
+            return '<div class="chat-row ' + (m.read_at ? '' : 'unread') + '"><div class="chat-meta">' + WF.esc(who[m.from_id] || ('#' + m.from_id)) + ' · ' + WF.esc(WF.fmtTime(m.created_at)) + '</div><div class="chat-text">' + WF.esc(m.content) + '</div></div>';
+          }).join('') : '<div class="snapshot">这两人还没有私聊记录</div>';
+          closeAnyModal();
+          var mask = document.createElement('div');
+          mask.className = 'modal-mask open';
+          mask.id = 'wfAdminModal';
+          mask.innerHTML = '<div class="modal"><button class="close" type="button" id="wfAdminModalClose">×</button>' +
+            '<h3>私聊记录（凭同意调取）</h3>' +
+            '<div class="snapshot" style="margin-bottom:10px">' + WF.esc(who[ua.id]) + ' ↔ ' + WF.esc(who[ub.id]) +
+            ' · 同意记录 #' + d.consent.id + ' · 有效期至 ' + WF.esc(WF.fmtTime(d.consent.expires_at)) + ' · 本次查看已留痕</div>' +
+            '<div class="chat-log" style="max-height:60vh;overflow:auto">' + rows + '</div></div>';
+          document.body.appendChild(mask);
+          mask.addEventListener('click', function (e) { if (e.target === mask || e.target.id === 'wfAdminModalClose') closeAnyModal(); });
+          loadConsents();
+        } catch (e) { alert(e.message); }
+      }
+
+      // 颜色环取色器（后台设置帖子背景色）
+      var colorPickerState = null;
+      function openColorPicker(threadId, current, onDone) {
+        closeAnyModal();
+        function hexToHsl(hex) {
+          var m = /^#?([0-9a-fA-F]{6})$/.exec(hex || '');
+          if (!m) return { h: 30, s: 80, l: 90 };
+          var r = parseInt(m[1].slice(0, 2), 16) / 255, g = parseInt(m[1].slice(2, 4), 16) / 255, b = parseInt(m[1].slice(4, 6), 16) / 255;
+          var mx = Math.max(r, g, b), mn = Math.min(r, g, b), h = 0, s = 0, l = (mx + mn) / 2;
+          if (mx !== mn) {
+            var d = mx - mn;
+            s = l > 0.5 ? d / (2 - mx - mn) : d / (mx + mn);
+            if (mx === r) h = ((g - b) / d + (g < b ? 6 : 0));
+            else if (mx === g) h = (b - r) / d + 2;
+            else h = (r - g) / d + 4;
+            h *= 60;
+          }
+          return { h: Math.round(h), s: Math.round(s * 100), l: Math.round(l * 100) };
+        }
+        function hslToHex(h, s, l) {
+          s /= 100; l /= 100;
+          var c = (1 - Math.abs(2 * l - 1)) * s, x = c * (1 - Math.abs((h / 60) % 2 - 1)), m = l - c / 2;
+          var r = 0, g = 0, b = 0;
+          if (h < 60) { r = c; g = x; } else if (h < 120) { r = x; g = c; } else if (h < 180) { g = c; b = x; }
+          else if (h < 240) { g = x; b = c; } else if (h < 300) { r = x; b = c; } else { r = c; b = x; }
+          function p(v) { var n = Math.round((v + m) * 255).toString(16); return n.length < 2 ? '0' + n : n; }
+          return '#' + p(r) + p(g) + p(b);
+        }
+        var st = hexToHsl(current || '#FFF3D6');
+        colorPickerState = { h: st.h, s: st.s, l: st.l, hex: hslToHex(st.h, st.s, st.l) };
+        var presets = ['#FFF3D6', '#FFE9DC', '#FFE4E1', '#F3E5FF', '#E3F0FF', '#E0F7F1', '#EAF7E1', '#F5F5F5'];
+        var mask = document.createElement('div');
+        mask.className = 'modal-mask open';
+        mask.id = 'wfAdminModal';
+        mask.innerHTML = '<div class="modal cp-modal"><button class="close" type="button" id="wfAdminModalClose">×</button>' +
+          '<h3>🎨 选择帖子背景色</h3>' +
+          '<div class="cp-body">' +
+            '<canvas id="cpWheel" width="200" height="200" class="cp-wheel" title="点击或拖动选择颜色"></canvas>' +
+            '<div class="cp-right">' +
+              '<div class="cp-preview" id="cpPreview"><span>预览文字</span></div>' +
+              '<div class="cp-hex" id="cpHex"></div>' +
+              '<label class="cp-label">明度 <span id="cpLVal"></span></label>' +
+              '<input type="range" id="cpLight" min="15" max="98" value="' + st.l + '">' +
+              '<div class="cp-presets">' + presets.map(function (c) { return '<button type="button" class="cp-dot" data-c="' + c + '" style="background:' + c + '" title="' + c + '"></button>'; }).join('') + '</div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="cp-foot">' +
+            '<button type="button" class="btn small" id="cpClear">清除背景色</button>' +
+            '<span style="flex:1"></span>' +
+            '<button type="button" class="btn small" id="cpCancel">取消</button>' +
+            '<button type="button" class="btn small primary" id="cpSave">保存</button>' +
+          '</div></div>';
+        document.body.appendChild(mask);
+        var wheel = document.getElementById('cpWheel');
+        var wctx = wheel.getContext('2d');
+        function drawWheel() {
+          var size = 200, img = wctx.createImageData(size, size), cx = size / 2, cy = size / 2, R = size / 2 - 2;
+          for (var y = 0; y < size; y++) {
+            for (var x = 0; x < size; x++) {
+              var dx = x - cx, dy = y - cy, dist = Math.sqrt(dx * dx + dy * dy), idx = (y * size + x) * 4;
+              if (dist > R) { img.data[idx + 3] = 0; continue; }
+              var ang = Math.atan2(dy, dx) * 180 / Math.PI; if (ang < 0) ang += 360;
+              var rgb = hslToHex(ang, Math.min(100, dist / R * 100), 50);
+              img.data[idx] = parseInt(rgb.slice(1, 3), 16);
+              img.data[idx + 1] = parseInt(rgb.slice(3, 5), 16);
+              img.data[idx + 2] = parseInt(rgb.slice(5, 7), 16);
+              img.data[idx + 3] = dist > R - 1.5 ? Math.max(0, (R - dist) / 1.5 * 255) : 255;
+            }
+          }
+          wctx.putImageData(img, 0, 0);
+        }
+        drawWheel();
+        function syncPicker() {
+          var hex = hslToHex(colorPickerState.h, colorPickerState.s, colorPickerState.l);
+          colorPickerState.hex = hex;
+          var pv = document.getElementById('cpPreview');
+          pv.style.background = hex;
+          document.getElementById('cpHex').textContent = hex.toUpperCase();
+          document.getElementById('cpLight').value = colorPickerState.l;
+          document.getElementById('cpLVal').textContent = colorPickerState.l + '%';
+        }
+        function pickAt(ev) {
+          var rect = wheel.getBoundingClientRect();
+          var x = (ev.clientX - rect.left) / rect.width * 200 - 100, y = (ev.clientY - rect.top) / rect.height * 200 - 100;
+          var R = 98, dist = Math.sqrt(x * x + y * y);
+          if (dist > R) { x = x / dist * R; y = y / dist * R; dist = R; }
+          var ang = Math.atan2(y, x) * 180 / Math.PI; if (ang < 0) ang += 360;
+          colorPickerState.h = Math.round(ang);
+          colorPickerState.s = Math.round(dist / R * 100);
+          syncPicker();
+        }
+        var draggingWheel = false;
+        wheel.addEventListener('pointerdown', function (e) { draggingWheel = true; try { wheel.setPointerCapture(e.pointerId); } catch (err) {} pickAt(e); });
+        wheel.addEventListener('pointermove', function (e) { if (draggingWheel) pickAt(e); });
+        wheel.addEventListener('pointerup', function () { draggingWheel = false; });
+        document.getElementById('cpLight').addEventListener('input', function (e) { colorPickerState.l = parseInt(e.target.value, 10) || 50; syncPicker(); });
+        mask.querySelectorAll('.cp-dot').forEach(function (b) {
+          b.addEventListener('click', function () {
+            var hsl = hexToHsl(b.getAttribute('data-c'));
+            colorPickerState.h = hsl.h; colorPickerState.s = hsl.s; colorPickerState.l = hsl.l; syncPicker();
+          });
+        });
+        syncPicker();
+        function finish() { closeAnyModal(); }
+        document.getElementById('cpCancel').addEventListener('click', finish);
+        if (window.WF && WF.applySite) { /* noop */ }
+        mask.addEventListener('click', function (e) { if (e.target === mask || e.target.id === 'wfAdminModalClose') finish(); });
+        document.getElementById('cpClear').addEventListener('click', async function () {
+          try { await adminApi('/api/admin/thread/' + threadId + '/bg', 'POST', { color: '' }); finish(); await refreshAll(); if (onDone) onDone(); } catch (e) { alert(e.message); }
+        });
+        document.getElementById('cpSave').addEventListener('click', async function () {
+          try { await adminApi('/api/admin/thread/' + threadId + '/bg', 'POST', { color: colorPickerState.hex }); finish(); await refreshAll(); if (onDone) onDone(); } catch (e) { alert(e.message); }
+        });
+        // 把色环位置画一个小白点标出当前色
+        var ov = document.createElement('div'); ov.className = 'cp-marker'; wheel.parentNode.style.position = 'relative'; wheel.parentNode.appendChild(ov);
+        function moveMarker() {
+          var ang = colorPickerState.h * Math.PI / 180, r = colorPickerState.s / 100 * 98;
+          ov.style.left = 'calc(50% + ' + (Math.cos(ang) * r) + 'px)';
+          ov.style.top = 'calc(50% + ' + (Math.sin(ang) * r) + 'px)';
+        }
+        wheel.addEventListener('pointermove', moveMarker); wheel.addEventListener('pointerdown', moveMarker); mask.addEventListener('input', moveMarker);
+        var origSync = syncPicker; syncPicker = function () { origSync(); moveMarker(); };
+        syncPicker();
+      }
+
       async function loadPolls() {
         try {
           var data = await adminApi('/api/admin/polls');
@@ -421,7 +606,7 @@
       }
 
       async function refreshAll() {
-        await Promise.all([loadSettings(), loadBans(), loadUsers(), loadPolls(), loadTags(), loadReports(), loadThreads()]);
+        await Promise.all([loadSettings(), loadBans(), loadUsers(), loadPolls(), loadTags(), loadConsents(), loadReports(), loadThreads()]);
         if (openThreadId) await loadReplies(openThreadId);
       }
 
@@ -501,10 +686,9 @@
             await adminApi('/api/admin/user/' + btn.getAttribute('data-id') + '/role', 'POST', { role: roleTo });
             await refreshAll();
           } else if (act === 'setBg') {
-            var bg = prompt('输入背景色（#RRGGBB），留空 = 清除：\n示例：#FFF3D6 暖黄、#FFE9DC 浅橙、#E3F0FF 浅蓝、#E0F7F1 薄荷', btn.getAttribute('data-bg') || '');
-            if (bg === null) return;
-            await adminApi('/api/admin/thread/' + btn.getAttribute('data-id') + '/bg', 'POST', { color: bg.trim() });
-            await refreshAll();
+            openColorPicker(btn.getAttribute('data-id'), btn.getAttribute('data-bg') || '', null);
+          } else if (act === 'viewChatLog') {
+            await viewChatLog(btn.getAttribute('data-cid'));
           } else if (act === 'purge') {
             if (!confirm('⚠️ 彻底删除后无法恢复！\n帖子、回复、图片、投票、点赞、举报记录都会被永久删除。\n确定继续吗？')) return;
             var pc = prompt('请输入「彻底删除」四个字确认：', '');

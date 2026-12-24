@@ -15,9 +15,9 @@
   function seed() {
     return {
       threads: [
-        { id: 1, title: '晚自习后的走廊，有人和我一样喜欢那几分钟吗', content: '灯一盏一盏灭掉，走廊一下子安静下来。白天乱糟糟的，只有那几分钟觉得一天终于慢了下来。\n\n你们有没有这种感觉？', tag: '悄悄话', nickname: '晚风#207', ip_hash: 'demo0ip0', status: 'visible', pinned: 0, featured: 1, created_at: isoAgo(5 * 3600000) },
-        { id: 2, title: '感谢上周下雨天借我伞的同学', content: '上周三晚自习后下大雨，有个同学把伞塞给我就跑了，连名字都没留。如果你看到这条，真的谢谢你！', tag: '感谢', nickname: '晚风#512', ip_hash: 'demo0ip0', status: 'visible', pinned: 0, featured: 0, created_at: isoAgo(26 * 3600000) },
-        { id: 3, title: '期末复习互助帖：一起整理易错点', content: '数学的三角函数老是记混，有没有同学有整理好的易错点？大家可以在下面互相补充，一起过期末。', tag: '学习', nickname: '晚风#104', ip_hash: 'demo0ip0', status: 'visible', pinned: 1, featured: 0, created_at: isoAgo(50 * 3600000) }
+        { id: 1, title: '晚自习后的走廊，有人和我一样喜欢那几分钟吗', content: '灯一盏一盏灭掉，走廊一下子安静下来。白天乱糟糟的，只有那几分钟觉得一天终于慢了下来。\n\n你们有没有这种感觉？', tag: '悄悄话', nickname: '晚风#207', ip_hash: 'demo0ip0', status: 'visible', pinned: 0, featured: 1, views: 128, created_at: isoAgo(5 * 3600000) },
+        { id: 2, title: '感谢上周下雨天借我伞的同学', content: '上周三晚自习后下大雨，有个同学把伞塞给我就跑了，连名字都没留。如果你看到这条，真的谢谢你！', tag: '感谢', nickname: '晚风#512', ip_hash: 'demo0ip0', status: 'visible', pinned: 0, featured: 0, views: 76, created_at: isoAgo(26 * 3600000) },
+        { id: 3, title: '期末复习互助帖：一起整理易错点', content: '数学的三角函数老是记混，有没有同学有整理好的易错点？大家可以在下面互相补充，一起过期末。', tag: '学习', nickname: '晚风#104', ip_hash: 'demo0ip0', status: 'visible', pinned: 1, featured: 0, views: 205, created_at: isoAgo(50 * 3600000) }
       ],
       replies: [
         { id: 1, thread_id: 1, content: '有！我也是，那几分钟感觉整个人都松下来了。', nickname: '晚风#512', ip_hash: 'demo0ip0', reply_to: null, status: 'visible', created_at: isoAgo(4 * 3600000) },
@@ -43,9 +43,14 @@
       pollOptions: [],
       pollVotes: [],
       captchas: {},
+      favorites: [],
+      blocks: [],
+      messages: [],
+      chatConsents: [],
+      notifications: [],
       tags: ['闲聊', '悄悄话', '感谢', '祝福', '寻物', '点歌', '学习', '投票'],
       settings: { review_mode: 'off' },
-      seq: { thread: 4, reply: 6, report: 1, ban: 1, user: 1, poll: 1, pollOpt: 1 }
+      seq: { thread: 4, reply: 6, report: 1, ban: 1, user: 1, poll: 1, pollOpt: 1, message: 1, notification: 1, consent: 1 }
     };
   }
 
@@ -76,7 +81,13 @@
       var raw = localStorage.getItem(KEY);
       if (raw) {
         var db = JSON.parse(raw);
-        if (db && db.threads && db.replies && db.seq) { if (!db.favorites) db.favorites = []; return db; }
+        if (db && db.threads && db.replies && db.seq) {
+          ['favorites', 'blocks', 'messages', 'chatConsents', 'notifications'].forEach(function (k) { if (!db[k]) db[k] = []; });
+          if (db.seq.message === undefined) db.seq.message = 1;
+          if (db.seq.notification === undefined) db.seq.notification = 1;
+          if (db.seq.consent === undefined) db.seq.consent = 1;
+          return db;
+        }
       }
     } catch (e) {}
     var d = seed();
@@ -123,6 +134,20 @@
 
   function likeCount(db, tid) {
     return db.likes.filter(function (l) { return l.thread_id === tid; }).length;
+  }
+
+  function blockedIdsOf(db, uid) {
+    return (db.blocks || []).filter(function (b) { return b.blocker_id === uid; }).map(function (b) { return b.blocked_id; });
+  }
+
+  function addDemoNotif(db, userId, type, opts) {
+    if (!db.notifications) db.notifications = [];
+    var o = opts || {};
+    db.notifications.push({
+      id: db.seq.notification++, user_id: userId, type: type, from_user_id: o.from_user_id || null,
+      thread_id: o.thread_id || null, reply_id: o.reply_id || null, text: String(o.text || '').slice(0, 200),
+      read_at: null, created_at: nowIso()
+    });
   }
 
   function titleOf(db, userId) {
@@ -331,8 +356,12 @@
       var tag = (url.searchParams.get('tag') || '').trim();
       var q = (url.searchParams.get('q') || '').trim().toLowerCase();
 
+      var vBlocks = [];
+      var vCur = currentUser(db, opt);
+      if (vCur) vBlocks = blockedIdsOf(db, vCur.id);
       var list = db.threads.filter(function (t) {
         if (t.status !== 'visible') return false;
+        if (t.user_id && vBlocks.indexOf(t.user_id) !== -1) return false;
         if (tag && t.tag !== tag) return false;
         if (q && (t.title + '\n' + t.content).toLowerCase().indexOf(q) === -1) return false;
         return true;
@@ -346,7 +375,7 @@
         return {
           id: t.id, title: t.title, excerpt: t.content.slice(0, 140), tag: t.tag, nickname: t.nickname,
           author_title: au.title, author_role: au.role, author_id: t.user_id || null,
-          pinned: t.pinned || 0, featured: t.featured || 0, bg_color: t.bg_color || '', created_at: t.created_at,
+          pinned: t.pinned || 0, featured: t.featured || 0, bg_color: t.bg_color || '', views: t.views || 0, created_at: t.created_at,
           reply_count: replyCount(db, t.id), like_count: likeCount(db, t.id),
           image_count: (t.images || []).length
         };
@@ -359,8 +388,14 @@
       var id = parseInt(m[1], 10);
       var t = db.threads.find(function (x) { return x.id === id; });
       if (!t || t.status !== 'visible') fail('帖子不存在或已被删除', 404);
+      var tvCur = currentUser(db, opt);
+      var tvBlocks = tvCur ? blockedIdsOf(db, tvCur.id) : [];
+      if (t.user_id && tvBlocks.indexOf(t.user_id) !== -1) fail('帖子不存在或已被删除', 404);
+      t.views = (t.views || 0) + 1;
+      save(db);
       var thread = Object.assign({}, t);
       delete thread.ip_hash;
+      thread.views = t.views;
       var tau = titleOf(db, t.user_id);
       thread.author_title = tau.title;
       thread.author_role = tau.role;
@@ -371,7 +406,7 @@
       thread.favorite_count = (db.favorites || []).filter(function (f) { return f.thread_id === id; }).length;
       var favCur = currentUser(db, opt);
       thread.favorited = !!(favCur && (db.favorites || []).some(function (f) { return f.thread_id === id && f.user_id === favCur.id; }));
-      var reps = db.replies.filter(function (r) { return r.thread_id === id && r.status === 'visible'; }).map(function (r) {
+      var reps = db.replies.filter(function (r) { return r.thread_id === id && r.status === 'visible' && !(r.user_id && tvBlocks.indexOf(r.user_id) !== -1); }).map(function (r) {
         var rau = titleOf(db, r.user_id);
         return { id: r.id, thread_id: r.thread_id, content: r.content, nickname: r.nickname, author_id: r.user_id || null, author_title: rau.title, author_role: rau.role, reply_to: r.reply_to || null, created_at: r.created_at, images: (r.images || []).map(function (src, i) { return { id: i + 1, url: demoImgUrl(src), thumbUrl: demoImgThumb(src) }; }) };
       });
@@ -413,7 +448,7 @@
       var nt = {
         id: db.seq.thread++, title: title, content: content, tag: (db.tags || TAGS).indexOf(clean(body.tag)) !== -1 ? clean(body.tag) : '闲聊',
         nickname: puser.nickname || puser.username, user_id: puser.id, ip_hash: IPH, status: pending ? 'pending' : 'visible',
-        pinned: 0, featured: 0, created_at: nowIso(), images: imgsIn.slice()
+        pinned: 0, featured: 0, views: 0, created_at: nowIso(), images: imgsIn.slice()
       };
       db.threads.push(nt);
       save(db);
@@ -436,9 +471,10 @@
       if (containsLink(rc)) fail('回复里不能带网址链接');
       if (BANNED.some(function (w) { return rc.indexOf(w) !== -1; })) fail('内容包含不允许的词，请修改后再发');
       var replyTo = parseInt(body.replyTo, 10) || null;
+      var targetReply = null;
       if (replyTo) {
-        var target = db.replies.find(function (r) { return r.id === replyTo && r.thread_id === tid && r.status === 'visible'; });
-        if (!target) replyTo = null;
+        targetReply = db.replies.find(function (r) { return r.id === replyTo && r.thread_id === tid && r.status === 'visible'; });
+        if (!targetReply) replyTo = null;
       }
       var ruser = currentUser(db, opt);
       if (!ruser) fail('请先登录再回复', 401);
@@ -449,6 +485,14 @@
         status: pending2 ? 'pending' : 'visible', created_at: nowIso(), images: rImgs.slice()
       };
       db.replies.push(nr);
+      var rdn = ruser.nickname || ruser.username;
+      var rsnip = String(rc || '（图片）').replace(/\s+/g, ' ').slice(0, 40);
+      if (tt.user_id && tt.user_id !== ruser.id) {
+        addDemoNotif(db, tt.user_id, 'reply', { from_user_id: ruser.id, thread_id: tid, reply_id: nr.id, text: rdn + ' 回复了你的帖子《' + String(tt.title || '').slice(0, 28) + '》：' + rsnip });
+      }
+      if (targetReply && targetReply.user_id && targetReply.user_id !== ruser.id && targetReply.user_id !== tt.user_id) {
+        addDemoNotif(db, targetReply.user_id, 'reply', { from_user_id: ruser.id, thread_id: tid, reply_id: nr.id, text: rdn + ' 回复了你的回复：' + rsnip });
+      }
       save(db);
       return { ok: true, id: nr.id, nickname: nr.nickname, pending: pending2 };
     }
@@ -549,7 +593,8 @@
       var favList = (db.favorites || []).filter(function (f) { return f.user_id === favU.id; }).sort(function (a, b) { return String(b.created_at).localeCompare(String(a.created_at)); }).map(function (f) {
         var ft = (db.threads || []).find(function (x) { return x.id === f.thread_id; });
         if (!ft || ft.status !== 'visible') return null;
-        return { id: ft.id, title: ft.title, excerpt: ft.content.slice(0, 120), tag: ft.tag, nickname: ft.nickname, pinned: ft.pinned || 0, featured: ft.featured || 0, created_at: ft.created_at, fav_at: f.created_at, reply_count: replyCount(db, ft.id), like_count: likeCount(db, ft.id), image_count: (ft.images || []).length };
+        if (ft.user_id && blockedIdsOf(db, favU.id).indexOf(ft.user_id) !== -1) return null;
+        return { id: ft.id, title: ft.title, excerpt: ft.content.slice(0, 120), tag: ft.tag, nickname: ft.nickname, pinned: ft.pinned || 0, featured: ft.featured || 0, views: ft.views || 0, created_at: ft.created_at, fav_at: f.created_at, reply_count: replyCount(db, ft.id), like_count: likeCount(db, ft.id), image_count: (ft.images || []).length };
       }).filter(function (x) { return !!x; });
       return { list: favList };
     }
@@ -639,7 +684,174 @@
     }
 
     // ---------- 管理 ----------
+    // ---------- 个人黑名单（演示） ----------
+    var bkm = p.match(/^\/api\/users\/(\d+)\/block$/);
+    if (method === 'POST' && bkm) {
+      var bkUid = parseInt(bkm[1], 10);
+      var bkMe = currentUser(db, opt);
+      if (!bkMe) fail('请先登录', 401);
+      if (bkUid === bkMe.id) fail('不能拉黑自己', 400);
+      if (!(db.users || []).some(function (x) { return x.id === bkUid; })) fail('用户不存在', 404);
+      if (!db.blocks) db.blocks = [];
+      var bkIdx = db.blocks.findIndex(function (b) { return b.blocker_id === bkMe.id && b.blocked_id === bkUid; });
+      var bkNow = false;
+      if (bkIdx !== -1) db.blocks.splice(bkIdx, 1); else { db.blocks.push({ blocker_id: bkMe.id, blocked_id: bkUid, created_at: nowIso() }); bkNow = true; }
+      save(db);
+      return { ok: true, blocked: bkNow };
+    }
+    if (method === 'GET' && p === '/api/me/blocks') {
+      var blMe = currentUser(db, opt);
+      if (!blMe) fail('请先登录', 401);
+      var blList = (db.blocks || []).filter(function (b) { return b.blocker_id === blMe.id; }).map(function (b) {
+        var bu = (db.users || []).find(function (x) { return x.id === b.blocked_id; }) || {};
+        return { id: b.blocked_id, blocked_at: b.created_at, username: bu.username || '', nickname: bu.nickname || '', avatar: bu.avatar || '', title: bu.title || '' };
+      });
+      return { list: blList };
+    }
+
+    // ---------- 私聊（演示） ----------
+    if (method === 'GET' && p === '/api/me/conversations') {
+      var cvMe = currentUser(db, opt);
+      if (!cvMe) fail('请先登录', 401);
+      var cvBlocked = blockedIdsOf(db, cvMe.id);
+      var cvMap = {};
+      (db.messages || []).slice().sort(function (a, b) { return b.id - a.id; }).forEach(function (msg) {
+        var other = msg.from_id === cvMe.id ? msg.to_id : msg.from_id;
+        if (cvBlocked.indexOf(other) !== -1) return;
+        if (!cvMap[other]) cvMap[other] = { user_id: other, last_text: msg.content, last_at: msg.created_at, last_from_me: msg.from_id === cvMe.id, unread: 0 };
+        if (msg.to_id === cvMe.id && !msg.read_at) cvMap[other].unread++;
+      });
+      var cvList = Object.keys(cvMap).map(function (k) {
+        var u = (db.users || []).find(function (x) { return x.id === parseInt(k, 10); }) || {};
+        return Object.assign(cvMap[k], { username: u.username || '', nickname: u.nickname || '', avatar: u.avatar || '' });
+      }).sort(function (a, b) { return String(b.last_at).localeCompare(String(a.last_at)); });
+      return { list: cvList };
+    }
+    var msmD = p.match(/^\/api\/messages\/(\d+)$/);
+    if (method === 'GET' && msmD) {
+      var mdOther = parseInt(msmD[1], 10);
+      var mdMe = currentUser(db, opt);
+      if (!mdMe) fail('请先登录', 401);
+      var mdU = (db.users || []).find(function (x) { return x.id === mdOther; });
+      if (!mdU) fail('用户不存在', 404);
+      var mdIBlocked = blockedIdsOf(db, mdMe.id).indexOf(mdOther) !== -1;
+      var mdBlockedMe = (db.blocks || []).some(function (b) { return b.blocker_id === mdOther && b.blocked_id === mdMe.id; });
+      var mdMsgs = [];
+      if (!mdIBlocked && !mdBlockedMe) {
+        (db.messages || []).forEach(function (msg) {
+          if (msg.from_id === mdOther && msg.to_id === mdMe.id && !msg.read_at) msg.read_at = nowIso();
+          if ((msg.from_id === mdMe.id && msg.to_id === mdOther) || (msg.from_id === mdOther && msg.to_id === mdMe.id)) mdMsgs.push({ id: msg.id, from_id: msg.from_id, to_id: msg.to_id, content: msg.content, read_at: msg.read_at, created_at: msg.created_at });
+        });
+        save(db);
+      }
+      var pairA = Math.min(mdMe.id, mdOther), pairB = Math.max(mdMe.id, mdOther);
+      var mdCons = (db.chatConsents || []).filter(function (c) { return c.user_a === pairA && c.user_b === pairB && !c.revoked_at && c.expires_at > nowIso(); }).sort(function (a, b) { return b.id - a.id; })[0];
+      return {
+        user: { id: mdU.id, username: mdU.username, nickname: mdU.nickname || '', avatar: mdU.avatar || '' },
+        messages: mdMsgs, i_blocked: mdIBlocked, blocked_me: mdBlockedMe,
+        consent: mdCons ? { id: mdCons.id, by_me: mdCons.consenter_id === mdMe.id, created_at: mdCons.created_at, expires_at: mdCons.expires_at } : null
+      };
+    }
+    if (method === 'POST' && msmD) {
+      var msOther = parseInt(msmD[1], 10);
+      var msMe = currentUser(db, opt);
+      if (!msMe) fail('请先登录', 401);
+      if (msOther === msMe.id) fail('不能给自己发私聊', 400);
+      var msU = (db.users || []).find(function (x) { return x.id === msOther; });
+      if (!msU) fail('用户不存在', 404);
+      if (blockedIdsOf(db, msMe.id).indexOf(msOther) !== -1) fail('你已拉黑对方，取消拉黑后才能私聊', 403);
+      if ((db.blocks || []).some(function (b) { return b.blocker_id === msOther && b.blocked_id === msMe.id; })) fail('对方已拉黑你，无法发送私聊', 403);
+      var msContent = clean(body.content);
+      if (!msContent) fail('消息不能为空', 400);
+      if (msContent.length > 300) fail('私聊消息最多 300 字', 400);
+      if (containsLink(msContent)) fail('私聊不能发送网址链接', 400);
+      if (BANNED.some(function (w) { return msContent.indexOf(w) !== -1; })) fail('内容包含不允许的词，请修改后再发', 400);
+      var msRecent = (db.messages || []).filter(function (x) { return x.from_id === msMe.id && (Date.now() - new Date(x.created_at).getTime()) < 60000; }).length;
+      if (msRecent >= 10) fail('发消息太快了，休息一分钟再发～', 429);
+      if (!db.messages) db.messages = [];
+      var msNow = nowIso();
+      db.messages.push({ id: db.seq.message++, from_id: msMe.id, to_id: msOther, content: msContent, read_at: null, created_at: msNow });
+      addDemoNotif(db, msOther, 'message', { from_user_id: msMe.id, text: (msMe.nickname || msMe.username) + ' 给你发了一条私聊：' + msContent.replace(/\s+/g, ' ').slice(0, 40) });
+      save(db);
+      return { ok: true, id: db.seq.message - 1, created_at: msNow };
+    }
+    var csD = p.match(/^\/api\/messages\/(\d+)\/consent$/);
+    if (method === 'POST' && csD) {
+      var csOther = parseInt(csD[1], 10);
+      var csMe = currentUser(db, opt);
+      if (!csMe) fail('请先登录', 401);
+      if (!(db.users || []).some(function (x) { return x.id === csOther; })) fail('用户不存在', 404);
+      if (!db.chatConsents) db.chatConsents = [];
+      var csNow = nowIso();
+      var csExp = new Date(Date.now() + 7 * 86400000).toISOString();
+      var csRec = { id: db.seq.consent++, user_a: Math.min(csMe.id, csOther), user_b: Math.max(csMe.id, csOther), consenter_id: csMe.id, reason: clean(body.reason).slice(0, 100), created_at: csNow, expires_at: csExp, revoked_at: null, last_viewed_at: null, view_count: 0 };
+      db.chatConsents.push(csRec);
+      save(db);
+      return { ok: true, id: csRec.id, expires_at: csExp };
+    }
+    var csvD = p.match(/^\/api\/messages\/(\d+)\/consent\/revoke$/);
+    if (method === 'POST' && csvD) {
+      var crOther = parseInt(csvD[1], 10);
+      var crMe = currentUser(db, opt);
+      if (!crMe) fail('请先登录', 401);
+      var crA = Math.min(crMe.id, crOther), crB = Math.max(crMe.id, crOther);
+      (db.chatConsents || []).forEach(function (c) { if (c.user_a === crA && c.user_b === crB && c.consenter_id === crMe.id && !c.revoked_at) c.revoked_at = nowIso(); });
+      save(db);
+      return { ok: true };
+    }
+
+    // ---------- 信箱通知（演示） ----------
+    if (method === 'GET' && p === '/api/me/notifications') {
+      var nfMe = currentUser(db, opt);
+      if (!nfMe) fail('请先登录', 401);
+      var nfFilter = clean(url.searchParams.get('filter'));
+      var nfList = (db.notifications || []).filter(function (n) { return n.user_id === nfMe.id && (!nfFilter || nfFilter === 'all' || n.type === nfFilter); }).slice().sort(function (a, b) { return b.id - a.id; }).map(function (n) {
+        var fu = n.from_user_id ? (db.users || []).find(function (x) { return x.id === n.from_user_id; }) : null;
+        return { id: n.id, type: n.type, from_user_id: n.from_user_id, thread_id: n.thread_id, reply_id: n.reply_id, text: n.text, read_at: n.read_at, created_at: n.created_at, from_username: fu ? fu.username : '', from_nickname: fu ? (fu.nickname || '') : '', from_avatar: fu ? (fu.avatar || '') : '' };
+      });
+      return { list: nfList };
+    }
+    if (method === 'POST' && p === '/api/me/notifications/read') {
+      var nrMe = currentUser(db, opt);
+      if (!nrMe) fail('请先登录', 401);
+      var nrId = parseInt(body.id, 10) || 0;
+      (db.notifications || []).forEach(function (n) {
+        if (n.user_id !== nrMe.id) return;
+        if (nrId ? n.id === nrId : !n.read_at) n.read_at = nowIso();
+      });
+      save(db);
+      return { ok: true };
+    }
+    if (method === 'GET' && p === '/api/me/inbox/count') {
+      var icMe = currentUser(db, opt);
+      if (!icMe) fail('未登录', 401);
+      var icN = (db.notifications || []).filter(function (n) { return n.user_id === icMe.id && !n.read_at; }).length;
+      var icM = (db.messages || []).filter(function (m) { return m.to_id === icMe.id && !m.read_at; }).length;
+      return { notifications: icN, messages: icM, total: icN + icM };
+    }
+
     if (p.indexOf('/api/admin/') === 0) checkAdmin(db, opt);
+
+    // ---------- 管理员调取私聊记录（演示）----------
+    if (method === 'GET' && p === '/api/admin/chat-consents') {
+      var acList = (db.chatConsents || []).slice().sort(function (a, b) { return b.id - a.id; }).map(function (c) {
+        function uname(id) { var u = (db.users || []).find(function (x) { return x.id === id; }) || {}; return u; }
+        var ua = uname(c.user_a), ub = uname(c.user_b), uc = uname(c.consenter_id);
+        return Object.assign({}, c, { a_username: ua.username || '', a_nickname: ua.nickname || '', b_username: ub.username || '', b_nickname: ub.nickname || '', consenter_username: uc.username || '', consenter_nickname: uc.nickname || '' });
+      });
+      return { list: acList };
+    }
+    if (method === 'GET' && p === '/api/admin/chat-log') {
+      var acId = parseInt(url.searchParams.get('consentId') || '0', 10);
+      var acC = (db.chatConsents || []).find(function (c) { return c.id === acId; });
+      if (!acC) fail('同意记录不存在', 404);
+      if (acC.revoked_at) fail('该同意已被撤回，无法调取', 403);
+      if (!acC.expires_at || acC.expires_at <= nowIso()) fail('该同意已过期，无法调取', 403);
+      var acMsgs = (db.messages || []).filter(function (m) { return (m.from_id === acC.user_a && m.to_id === acC.user_b) || (m.from_id === acC.user_b && m.to_id === acC.user_a); }).sort(function (a, b) { return a.id - b.id; });
+      acC.last_viewed_at = nowIso(); acC.view_count = (acC.view_count || 0) + 1;
+      save(db);
+      return { consent: acC, user_a: (db.users || []).find(function (x) { return x.id === acC.user_a; }), user_b: (db.users || []).find(function (x) { return x.id === acC.user_b; }), messages: acMsgs };
+    }
 
     var bgm = p.match(/^\/api\/admin\/thread\/(\d+)\/bg$/);
     if (method === 'POST' && bgm) {
@@ -772,6 +984,10 @@
         if (r.user_id === pUid) { r.user_id = null; r.nickname = '无主'; pReplies++; }
       });
       db.favorites = (db.favorites || []).filter(function (f) { return f.user_id !== pUid; });
+      db.blocks = (db.blocks || []).filter(function (b) { return b.blocker_id !== pUid && b.blocked_id !== pUid; });
+      db.messages = (db.messages || []).filter(function (m) { return m.from_id !== pUid && m.to_id !== pUid; });
+      db.chatConsents = (db.chatConsents || []).filter(function (c) { return c.user_a !== pUid && c.user_b !== pUid; });
+      db.notifications = (db.notifications || []).filter(function (n) { return n.user_id !== pUid && n.from_user_id !== pUid; });
       db.allowedDevices = (db.allowedDevices || []).filter(function (a) { return a.user_id !== pUid; });
       db.devices = (db.devices || []).filter(function (d) { return d.user_id !== pUid; });
       Object.keys(db.sessions || {}).forEach(function (tk) { if (db.sessions[tk] === pUid) delete db.sessions[tk]; });

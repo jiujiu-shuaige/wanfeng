@@ -527,3 +527,106 @@ html[data-theme="dark"] #wfPetPaw { background: #1c2740; border-color: #3a4a70; 
 html[data-theme="dark"] .admin-box .btn, html[data-theme="dark"] .btn.small { background: var(--card); }
 html[data-theme="dark"] .btn.primary { background: linear-gradient(135deg, #ff7a45, #ffb347); color: #fff; }
 html[data-theme="dark"] .btn.danger { background: #3a1f1f; }
+
+/* ===== 消息红点 / 颜色环 / 消息中心 / 私聊 / 帮助中心 ===== */
+.nav-badge {
+  display: inline-block; min-width: 16px; height: 16px; line-height: 16px; padding: 0 4px;
+  margin-left: 3px; border-radius: 999px; background: #ff4d4f; color: #fff; font-size: 10px;
+  font-weight: 700; text-align: center; vertical-align: middle; text-shadow: none;
+}
+.nav-badge[hidden] { display: none; }
+.nav-badge.mob { margin-left: 3px; }
+
+/* 颜色环取色器 */
+.cp-modal { max-width: 470px; }
+.cp-body { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+.cp-wheel { width: 200px; height: 200px; border-radius: 50%; cursor: crosshair; touch-action: none; flex: none; box-shadow: 0 4px 14px rgba(0,0,0,.15); }
+.cp-marker { position: absolute; width: 14px; height: 14px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1.5px rgba(0,0,0,.45); pointer-events: none; transform: translate(-50%, -50%); margin-left: 0; margin-top: 0; }
+.cp-right { flex: 1; min-width: 170px; }
+.cp-preview { height: 64px; border-radius: 12px; border: 1px solid var(--line); display: flex; align-items: center; justify-content: center; color: #24304a; font-weight: 700; font-size: 14px; transition: background .15s; }
+.cp-hex { text-align: center; font-weight: 800; margin: 6px 0 2px; letter-spacing: 1px; font-size: 14px; }
+.cp-label { font-size: 12px; color: var(--muted); margin: 8px 0 2px; display: flex; justify-content: space-between; }
+.cp-presets { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 10px; }
+.cp-dot { width: 24px; height: 24px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.18); cursor: pointer; padding: 0; }
+.cp-foot { display: flex; align-items: center; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
+
+/* 消息中心 */
+.inbox-tabs { display: flex; gap: 8px; margin-bottom: 14px; }
+.inbox-tabs button {
+  border: 1px solid var(--line); background: var(--card); color: var(--muted);
+  padding: 8px 20px; border-radius: 999px; font-family: inherit; font-size: 14px; font-weight: 700; cursor: pointer;
+}
+.inbox-tabs button.active { background: linear-gradient(135deg, #3d8bfd, #59c2ff); color: #fff; border-color: transparent; box-shadow: 0 4px 12px rgba(61,139,253,.3); }
+.notif-row {
+  display: flex; align-items: center; gap: 10px; background: var(--card);
+  border: 1px solid var(--line); border-radius: 14px; padding: 11px 14px; margin-bottom: 9px; cursor: pointer; transition: .15s;
+}
+.notif-row:hover { border-color: #cfe0ff; transform: translateY(-1px); }
+.notif-row.unread { border-left: 4px solid var(--brand); background: #fffaf3; }
+.notif-icon { font-size: 18px; flex: none; }
+.notif-avatar { width: 34px; height: 34px; font-size: 14px; border-radius: 50%; background: linear-gradient(135deg, #ff7a45, #ffb347); color: #fff; display: inline-flex; align-items: center; justify-content: center; overflow: hidden; flex: none; font-weight: 700; }
+.notif-avatar.has-img img { width: 100%; height: 100%; object-fit: cover; }
+.notif-row .grow { flex: 1; min-width: 0; }
+.notif-text { font-size: 13.5px; line-height: 1.55; word-break: break-word; }
+.unread-dot { color: var(--brand); }
+html[data-theme="dark"] .notif-row.unread { background: #1d2438; }
+
+.chat-layout { display: flex; gap: 12px; align-items: stretch; min-height: 460px; }
+.chat-side { width: 250px; flex: none; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 8px; overflow: auto; max-height: 74vh; }
+.chat-side-head { font-size: 13px; font-weight: 800; color: var(--muted); padding: 6px 8px 8px; }
+.conv-item { display: flex; align-items: center; gap: 8px; padding: 9px 10px; border-radius: 10px; cursor: pointer; }
+.conv-item:hover { background: #f3f7ff; }
+.conv-item.active { background: #e8f1ff; }
+.conv-item .grow { flex: 1; min-width: 0; }
+.conv-name { font-size: 13.5px; font-weight: 700; }
+.conv-last { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 150px; }
+.conv-time { flex: none; font-size: 11px; }
+.chat-main { flex: 1; min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+.chat-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; padding-bottom: 8px; border-bottom: 1px dashed var(--line); }
+.chat-peer { font-size: 16px; font-weight: 800; color: var(--ink); }
+.chat-msgs { flex: 1; overflow: auto; max-height: 46vh; min-height: 220px; padding: 8px 4px; display: flex; flex-direction: column; gap: 10px; }
+.msg-row { display: flex; flex-direction: column; max-width: 78%; }
+.msg-row.mine { align-self: flex-end; align-items: flex-end; }
+.msg-row.theirs { align-self: flex-start; align-items: flex-start; }
+.msg-bubble { padding: 8px 12px; border-radius: 14px; font-size: 14px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+.msg-row.mine .msg-bubble { background: linear-gradient(135deg, #ff7a45, #ffb347); color: #fff; border-bottom-right-radius: 4px; }
+.msg-row.theirs .msg-bubble { background: #eef4ff; color: var(--ink); border-bottom-left-radius: 4px; }
+.msg-time { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.chat-safety { font-size: 11.5px; color: var(--muted); background: #fbf6ec; border: 1px dashed #e6d5b5; border-radius: 10px; padding: 6px 10px; line-height: 1.55; }
+.chat-consent { font-size: 12px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.consent-on { color: var(--ok); font-weight: 700; }
+.chat-input-row { display: flex; gap: 8px; align-items: flex-end; }
+.chat-input-row textarea { flex: 1; resize: none; }
+.chat-blocked { color: var(--danger); font-size: 13px; padding: 8px 0; }
+.chat-log .chat-row { padding: 8px 10px; border-bottom: 1px dashed var(--line); }
+.chat-log .chat-row:last-child { border-bottom: none; }
+.chat-meta { font-size: 11.5px; color: var(--muted); }
+.chat-text { font-size: 14px; line-height: 1.65; white-space: pre-wrap; word-break: break-word; }
+html[data-theme="dark"] .chat-row { border-color: var(--line); }
+html[data-theme="dark"] .conv-item:hover { background: #1c2740; }
+html[data-theme="dark"] .conv-item.active { background: #223254; }
+html[data-theme="dark"] .msg-row.theirs .msg-bubble { background: #22304a; }
+html[data-theme="dark"] .chat-safety { background: #1b1a16; border-color: #3c3628; }
+
+@media (max-width: 700px) {
+  .chat-layout { flex-direction: column; }
+  .chat-side { width: 100%; max-height: 190px; }
+  .chat-main { min-height: 360px; }
+  .cp-wheel { width: 170px; height: 170px; }
+}
+
+/* 帮助中心 */
+.help-hero { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 18px 20px; margin-bottom: 16px; box-shadow: 0 6px 20px rgba(36,48,74,.06); }
+.help-hero h2 { font-size: 22px; margin-bottom: 6px; }
+.help-hero p { color: var(--muted); font-size: 13.5px; }
+.help-section { margin-bottom: 18px; }
+.help-section > h3 { font-size: 16px; margin: 14px 0 10px; }
+.help-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px; }
+.help-card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 15px; }
+.help-card h4 { font-size: 14px; margin-bottom: 5px; }
+.help-card p { font-size: 13px; line-height: 1.75; color: var(--muted); word-break: break-word; }
+.help-card p b { color: var(--ink); }
+.help-faq details { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; margin-bottom: 8px; }
+.help-faq summary { cursor: pointer; font-size: 13.5px; font-weight: 700; }
+.help-faq details p { margin-top: 6px; font-size: 13px; color: var(--muted); line-height: 1.7; }
+html[data-theme="dark"] .help-hero { box-shadow: 0 6px 20px rgba(0,0,0,.28); }

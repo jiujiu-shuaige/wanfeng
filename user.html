@@ -78,6 +78,7 @@
                 '</div>' +
               '</div>' +
               (isMe ? '<a class="btn" href="me.html">我的账号</a>' : '') +
+              ((meData && meData.user && !isMe) ? '<div class="ops" style="display:flex;flex-direction:column;gap:8px"><button class="btn primary small" id="dmBtn" type="button">💬 私聊</button><button class="btn small" id="blkBtn" type="button">🚫 拉黑</button></div>' : '') +
             '</div>' +
             '<div class="reply-head"><h3>TA 的帖子 <span class="count">（' + (d.threads || []).length + '）</span></h3></div>' +
             '<div class="thread-list" id="userThreads"></div>' +
@@ -85,6 +86,18 @@
             '<div class="admin-box" id="userReplies"></div>';
 
           contentEl.innerHTML = html;
+
+          var dmB = document.getElementById('dmBtn');
+          if (dmB) dmB.addEventListener('click', function () { location.href = 'inbox.html?chat=' + encodeURIComponent(u.id); });
+          var blkB = document.getElementById('blkBtn');
+          if (blkB) blkB.addEventListener('click', async function () {
+            if (!confirm('确定拉黑「' + (u.nickname || u.username) + '」吗？\n拉黑后你将看不到对方的帖子和回复，对方也不能和你私聊。')) return;
+            try {
+              var res = await WF.api('/api/users/' + u.id + '/block', { method: 'POST' });
+              alert(res.blocked ? '已拉黑，返回首页' : '已取消拉黑');
+              if (res.blocked) location.href = 'index.html'; else load();
+            } catch (e) { alert(e.message); }
+          });
 
           var listEl = document.getElementById('userThreads');
           var threads = d.threads || [];

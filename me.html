@@ -87,9 +87,14 @@
           var d = await WF.api('/api/me/threads');
           threads = d.list || [];
         } catch (e) {}
+        var blocks = [];
         try {
           var fd = await WF.api('/api/me/favorites');
           favs = fd.list || [];
+        } catch (e) {}
+        try {
+          var bd = await WF.api('/api/me/blocks');
+          blocks = bd.list || [];
         } catch (e) {}
 
         var html = '' +
@@ -137,7 +142,9 @@
           '<div class="reply-head"><h3>我发的帖子</h3></div>' +
           '<div class="thread-list" id="myList"></div>' +
           '<div class="reply-head"><h3>⭐ 我的收藏</h3></div>' +
-          '<div class="thread-list" id="favList"></div>';
+          '<div class="thread-list" id="favList"></div>' +
+          '<div class="reply-head"><h3>🚫 我的黑名单</h3></div>' +
+          '<div class="admin-box" id="blockList"></div>';
 
         contentEl.innerHTML = html;
 
@@ -221,10 +228,32 @@
                   '<span class="tag-pill">' + WF.esc(t.tag) + '</span>' +
                   '<span>楼主 ' + WF.esc(t.nickname || '无主') + '</span>' +
                   '<span>' + WF.esc(WF.fmtTime(t.created_at)) + '</span>' +
+                  '<span title="浏览量">👁 ' + (t.views || 0) + '</span>' +
                   '<span class="likes">👍 ' + (t.like_count || 0) + '</span>' +
                   '<span class="replies">💬 ' + (t.reply_count || 0) + '</span>' +
                 '</div>';
               favListEl.appendChild(a);
+            });
+          }
+        }
+
+        var blockListEl = document.getElementById('blockList');
+        if (blockListEl) {
+          if (!blocks.length) {
+            blockListEl.innerHTML = '<div class="snapshot" style="padding:6px 0">还没有拉黑任何人。在帖子页或用户主页可以拉黑对方，拉黑后你将看不到 TA 的帖子和回复。</div>';
+          } else {
+            blockListEl.innerHTML = blocks.map(function (b) {
+              return '<div class="admin-row"><div class="grow"><b>' + WF.esc(b.nickname || b.username) + '</b>' + (b.title ? '<span class="title-badge">' + WF.esc(b.title) + '</span>' : '') +
+                '<div class="snapshot">账号 ' + WF.esc(b.username) + ' · 拉黑于 ' + WF.esc(WF.fmtTime(b.blocked_at)) + '</div></div>' +
+                '<div class="ops"><button class="btn small" data-unblock="' + b.id + '" data-name="' + WF.esc(b.nickname || b.username) + '">取消拉黑</button></div></div>';
+            }).join('');
+            blockListEl.querySelectorAll('[data-unblock]').forEach(function (btn) {
+              btn.addEventListener('click', async function () {
+                try {
+                  await WF.api('/api/users/' + btn.getAttribute('data-unblock') + '/block', { method: 'POST' });
+                  location.reload();
+                } catch (e) { alert(e.message); }
+              });
             });
           }
         }

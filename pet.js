@@ -10,14 +10,15 @@
   var script = document.currentScript;
   var base = (script && script.src ? script.src : 'pet.js').replace(/[^\/]*$/, '') + 'pet/';
 
-  var LS_X = 'wf_pet_x_v1', LS_HIDE = 'wf_pet_hidden_v1';
+  var LS_X = 'wf_pet_x_v1', LS_Y = 'wf_pet_y_v1', LS_HIDE = 'wf_pet_hidden_v1';
 
   var css = ''
     + '#wfPet{position:fixed;right:14px;bottom:10px;width:156px;height:146px;z-index:45;user-select:none;-webkit-user-select:none;touch-action:none;filter:drop-shadow(0 5px 8px rgba(31,42,68,.14));transition:opacity .25s}'
     + '#wfPet.wf-hidden{display:none}'
     + '#wfPet canvas{width:100%;height:100%;display:block;cursor:grab}'
     + '#wfPet canvas:active{cursor:grabbing}'
-    + '#wfPet.dragging canvas{transform:rotate(-4deg)}'
+    + '#wfPet.dragging canvas{animation:wf-swing .85s ease-in-out infinite alternate;transform-origin:50% 92%}'
+    + '@keyframes wf-swing{from{transform:rotate(-6deg) translateY(-2px)}to{transform:rotate(6deg) translateY(1px)}}'
     + '#wfPet .wf-bubble{position:absolute;left:50%;bottom:calc(100% - 18px);transform:translate(-50%,6px) scale(.9);background:#fff;color:#2a3350;font-size:12px;line-height:1;padding:7px 10px;border-radius:12px;border:1.5px solid #ffe0b8;box-shadow:0 3px 10px rgba(31,42,68,.12);white-space:nowrap;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;font-family:inherit;font-weight:600}'
     + '#wfPet .wf-bubble:after{content:"";position:absolute;left:50%;top:100%;margin-left:-5px;border:5px solid transparent;border-top-color:#fff;filter:drop-shadow(0 1.5px 0 #ffe0b8)}'
     + '#wfPet .wf-bubble.show{opacity:1;transform:translate(-50%,0) scale(1)}'
@@ -230,9 +231,19 @@
     var w = pet.offsetWidth || 156;
     return Math.max(4, Math.min(window.innerWidth - w - 4, x));
   }
+  function clampY(y) {
+    var h = pet.offsetHeight || 146;
+    return Math.max(4, Math.min(window.innerHeight - h - 4, y));
+  }
   function applyX(x) {
     pet.style.left = clampX(x) + 'px';
     pet.style.right = 'auto';
+  }
+  function applyXY(x, y) {
+    pet.style.left = clampX(x) + 'px';
+    pet.style.top = clampY(y) + 'px';
+    pet.style.right = 'auto';
+    pet.style.bottom = 'auto';
   }
 
   function frame(now) {
@@ -249,7 +260,8 @@
       return;
     }
     if (state === 'held') {
-      drawStill('held');
+      // 被拖动时保持坐姿，用 CSS 摇摆动画表示被拎着走（原来的 held 姿势看起来怪，已弃用）
+      drawStill('sit');
       return;
     }
     if (state === 'sleep') {
@@ -293,8 +305,9 @@
 
   // 恢复位置 / 收起状态
   try {
-    var sx = localStorage.getItem(LS_X);
-    if (sx !== null && !isNaN(parseInt(sx, 10))) applyX(parseInt(sx, 10));
+    var sx = localStorage.getItem(LS_X), sy = localStorage.getItem(LS_Y);
+    if (sx !== null && sy !== null && !isNaN(parseInt(sx, 10)) && !isNaN(parseInt(sy, 10))) applyXY(parseInt(sx, 10), parseInt(sy, 10));
+    else if (sx !== null && !isNaN(parseInt(sx, 10))) applyX(parseInt(sx, 10));
     if (localStorage.getItem(LS_HIDE) === '1') {
       pet.classList.add('wf-hidden');
       paw.classList.add('show');
@@ -302,14 +315,18 @@
   } catch (e) {}
 
   window.addEventListener('resize', function () {
-    if (pet.style.left) applyX(parseInt(pet.style.left, 10));
+    if (pet.style.left) {
+      if (pet.style.top) applyXY(parseInt(pet.style.left, 10), parseInt(pet.style.top, 10));
+      else applyX(parseInt(pet.style.left, 10));
+    }
   });
 
-  // 拖动 / 点击
+  // 拖动 / 点击（可拖到页面任意位置，位置会记住）
   var drag = null;
   canvas.addEventListener('pointerdown', function (e) {
     if (e.button !== undefined && e.button !== 0) return;
-    drag = { id: e.pointerId, startX: e.clientX, startY: e.clientY, origLeft: pet.getBoundingClientRect().left, moved: false };
+    var r = pet.getBoundingClientRect();
+    drag = { id: e.pointerId, startX: e.clientX, startY: e.clientY, origLeft: r.left, origTop: r.top, moved: false };
     try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
   });
   canvas.addEventListener('pointermove', function (e) {
@@ -321,8 +338,9 @@
       pet.classList.remove('sleeping');
       state = 'held';
       pet.classList.add('dragging');
+      say('放我下来～', 1400);
     }
-    if (drag.moved) applyX(drag.origLeft + dx);
+    if (drag.moved) applyXY(drag.origLeft + dx, drag.origTop + dy);
   });
   function endDrag(e) {
     if (!drag || e.pointerId !== drag.id) return;
@@ -333,7 +351,11 @@
       state = 'sit';
       lastInteract = Date.now();
       fidgetAt = Date.now() + 8000 + Math.random() * 8000;
-      try { localStorage.setItem(LS_X, String(parseInt(pet.style.left, 10))); } catch (err) {}
+      try {
+        localStorage.setItem(LS_X, String(parseInt(pet.style.left, 10)));
+        localStorage.setItem(LS_Y, String(parseInt(pet.style.top, 10)));
+      } catch (err) {}
+      say('新位置不错～', 1400);
     } else {
       interact(e);
     }

@@ -142,6 +142,8 @@
               '</div>' +
             '</div>' +
           '</div>' +
+          '<div class="reply-head"><h3>📧 邮箱绑定</h3></div>' +
+          '<div class="admin-box" id="emailBox"></div>' +
           '<div class="reply-head"><h3>📱 登录设备</h3></div>' +
           '<div class="admin-box" id="deviceBox"><div class="loading" style="padding:10px 0">加载中…</div></div>' +
           '<div class="reply-head"><h3>我发的帖子</h3></div>' +
@@ -196,6 +198,100 @@
             location.reload();
           } catch (err) { eMsg.textContent = err.message; eMsg.className = 'form-msg err'; }
         });
+
+        // ===== 邮箱绑定（可选）=====
+        (function initEmailBox() {
+          var box = document.getElementById('emailBox');
+          if (!box) return;
+          var editing = !u.email;
+          var timer = null;
+          function isEmailOk(s) { return /^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$/i.test(String(s || '').trim()); }
+          function render() {
+            if (timer) { clearInterval(timer); timer = null; }
+            if (u.email && u.email_verified_at && !editing) {
+              box.innerHTML =
+                '<div class="admin-row" style="border:0;padding:0">' +
+                  '<div class="grow"><b>📧 ' + WF.esc(u.email) + '</b> <span class="st visible">已验证</span>' +
+                    '<div class="snapshot">绑定于 ' + WF.esc(WF.fmtTime(u.email_verified_at)) + ' · 可用这个邮箱接收验证码登录</div></div>' +
+                  '<div class="ops"><button class="btn small" type="button" id="emailChangeBtn">更换邮箱</button><button class="btn small" type="button" id="emailUnbindBtn">解绑</button></div>' +
+                '</div>';
+              document.getElementById('emailChangeBtn').addEventListener('click', function () { editing = true; render(); });
+              document.getElementById('emailUnbindBtn').addEventListener('click', async function () {
+                if (!confirm('确定解绑邮箱 ' + u.email + ' 吗？解绑后就不能用邮箱验证码登录了（仍可用账号密码登录）。')) return;
+                try {
+                  await WF.api('/api/me/email/unbind', { method: 'POST', body: { confirm: '解绑' } });
+                  u.email = ''; u.email_verified_at = ''; editing = false;
+                  alert('已解绑邮箱');
+                  render();
+                } catch (err) { alert(err.message); }
+              });
+            } else {
+              box.innerHTML =
+                '<div class="snapshot" style="margin-bottom:8px">' + (u.email ? '输入新邮箱并验证后，会替换当前绑定的 ' + WF.esc(u.email) + '。' : '绑定后可以用邮箱验证码登录（不用记密码）；不绑定也能正常用账号密码登录。邮箱只用于登录和账号安全，不对外公开。') + '</div>' +
+                '<div class="row">' +
+                  '<div><label for="emailInput">邮箱</label><input type="email" id="emailInput" maxlength="100" placeholder="例如 123456@qq.com" autocomplete="email" spellcheck="false" value="' + WF.esc(u.email || '') + '"></div>' +
+                  '<div><label for="emailCodeInput">邮箱验证码</label><div class="tag-add-row"><input type="text" id="emailCodeInput" maxlength="6" inputmode="numeric" placeholder="6 位数字验证码" autocomplete="one-time-code" style="text-transform:none;letter-spacing:2px"><button class="btn small" type="button" id="emailSendBtn">获取验证码</button></div></div>' +
+                '</div>' +
+                '<div class="form-foot"><span class="form-msg" id="emailMsg"></span><div class="ops">' +
+                  (u.email ? '<button class="btn small" type="button" id="emailCancelBtn">取消更换</button>' : '') +
+                  '<button class="btn primary small" type="button" id="emailSaveBtn">绑定邮箱</button>' +
+                '</div></div>';
+              var msgEl = document.getElementById('emailMsg');
+              var sendBtn = document.getElementById('emailSendBtn');
+              var emailInput = document.getElementById('emailInput');
+              var codeInput = document.getElementById('emailCodeInput');
+              var saveBtn = document.getElementById('emailSaveBtn');
+              if (u.email) {
+                document.getElementById('emailCancelBtn').addEventListener('click', function () { editing = false; render(); });
+              }
+              function countdown(sec) {
+                if (timer) clearInterval(timer);
+                var left = Math.max(1, parseInt(sec, 10) || 60);
+                sendBtn.disabled = true; sendBtn.textContent = left + ' 秒后重发';
+                timer = setInterval(function () {
+                  left--;
+                  if (left <= 0) { clearInterval(timer); timer = null; sendBtn.disabled = false; sendBtn.textContent = '获取验证码'; }
+                  else sendBtn.textContent = left + ' 秒后重发';
+                }, 1000);
+              }
+              sendBtn.addEventListener('click', async function () {
+                msgEl.textContent = ''; msgEl.className = 'form-msg';
+                var em = emailInput.value.trim().toLowerCase();
+                if (!isEmailOk(em)) { msgEl.textContent = '邮箱格式不对，请检查一下'; msgEl.className = 'form-msg err'; return; }
+                sendBtn.disabled = true; sendBtn.textContent = '发送中…';
+                try {
+                  var r = await WF.api('/api/me/email/send', { method: 'POST', body: { email: em } });
+                  msgEl.textContent = '验证码已发送到 ' + (r.email || em) + '，10 分钟内有效';
+                  msgEl.className = 'form-msg ok';
+                  countdown(r.cooldown || 60);
+                  if (r.demoCode) { codeInput.value = r.demoCode; msgEl.textContent += '（演示验证码：' + r.demoCode + '，已自动填入）'; }
+                } catch (err) {
+                  msgEl.textContent = err.message; msgEl.className = 'form-msg err';
+                  sendBtn.disabled = false; sendBtn.textContent = '获取验证码';
+                }
+              });
+              saveBtn.addEventListener('click', async function () {
+                msgEl.textContent = ''; msgEl.className = 'form-msg';
+                var em = emailInput.value.trim().toLowerCase();
+                var cd = codeInput.value.trim();
+                if (!isEmailOk(em)) { msgEl.textContent = '邮箱格式不对，请检查一下'; msgEl.className = 'form-msg err'; return; }
+                if (!/^\d{6}$/.test(cd)) { msgEl.textContent = '请输入 6 位数字验证码'; msgEl.className = 'form-msg err'; return; }
+                saveBtn.disabled = true; saveBtn.textContent = '绑定中…';
+                try {
+                  var r2 = await WF.api('/api/me/email/verify', { method: 'POST', body: { email: em, code: cd } });
+                  u.email = r2.email; u.email_verified_at = r2.email_verified_at; editing = false;
+                  alert('🎉 邮箱绑定成功：' + r2.email + '\n以后可以用邮箱验证码登录了');
+                  if (WF.invalidateMe) WF.invalidateMe();
+                  render();
+                } catch (err) {
+                  msgEl.textContent = err.message; msgEl.className = 'form-msg err';
+                  saveBtn.disabled = false; saveBtn.textContent = '绑定邮箱';
+                }
+              });
+            }
+          }
+          render();
+        })();
 
         var listEl = document.getElementById('myList');
         if (!threads.length) {

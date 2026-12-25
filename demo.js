@@ -75,9 +75,10 @@
       ],
       userItems: [],
       giftPacks: [],
+      emailCodes: [],
       tags: ['闲聊', '悄悄话', '感谢', '祝福', '寻物', '点歌', '学习', '投票'],
       settings: { review_mode: 'on' },
-      seq: { thread: 4, reply: 6, report: 1, ban: 1, user: 1, poll: 1, pollOpt: 1, message: 1, notification: 1, consent: 1, pointLog: 1, titleReq: 1, gift: 1 }
+      seq: { thread: 4, reply: 6, report: 1, ban: 1, user: 1, poll: 1, pollOpt: 1, message: 1, notification: 1, consent: 1, pointLog: 1, titleReq: 1, gift: 1, emailCode: 1 }
     };
   }
 
@@ -109,7 +110,8 @@
       if (raw) {
         var db = JSON.parse(raw);
         if (db && db.threads && db.replies && db.seq) {
-          ['favorites', 'blocks', 'messages', 'chatConsents', 'notifications', 'follows', 'complaints', 'securityLogs', 'signins', 'pointLogs', 'titleRequests', 'shopItems', 'userItems', 'giftPacks'].forEach(function (k) { if (!db[k]) db[k] = []; });
+          ['favorites', 'blocks', 'messages', 'chatConsents', 'notifications', 'follows', 'complaints', 'securityLogs', 'signins', 'pointLogs', 'titleRequests', 'shopItems', 'userItems', 'giftPacks', 'emailCodes'].forEach(function (k) { if (!db[k]) db[k] = []; });
+          if (db.seq.emailCode === undefined) db.seq.emailCode = 1;
           if (db.seq.message === undefined) db.seq.message = 1;
           if (db.seq.notification === undefined) db.seq.notification = 1;
           if (db.seq.consent === undefined) db.seq.consent = 1;
@@ -324,7 +326,7 @@
       if (!/^[A-Za-z0-9_\u4e00-\u9fa5]{2,16}$/.test(rname)) fail('用户名要 2～16 位，只能用中文、字母、数字、下划线', 400);
       if (rpwd.length < 6 || rpwd.length > 64) fail('密码要 6～64 位', 400);
       if ((db.users || []).some(function (u) { return u.username === rname; })) fail('这个用户名已经有人用了，换一个', 409);
-      var nu = { id: db.seq.user++, username: rname, nickname: '', password: rpwd, role: rname === 'admin' ? 'admin' : 'user', title: rname === 'admin' ? '站长' : '', avatar: '', bio: '', device_lock: 0, points: rname === 'admin' ? (POINTS_CFG.adminPoints || 0) : (POINTS_CFG.newUserPoints || 0), pet: 'xiaohei', skin: '', created_at: nowIso() };
+      var nu = { id: db.seq.user++, username: rname, nickname: '', password: rpwd, role: rname === 'admin' ? 'admin' : 'user', title: rname === 'admin' ? '站长' : '', avatar: '', bio: '', device_lock: 0, points: rname === 'admin' ? (POINTS_CFG.adminPoints || 0) : (POINTS_CFG.newUserPoints || 0), pet: 'xiaohei', skin: '', email: '', email_verified_at: '', created_at: nowIso() };
       db.users.push(nu);
       var ntoken = 'demo_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
       db.sessions[ntoken] = nu.id;
@@ -378,7 +380,130 @@
       if (!mu) fail('未登录', 401);
       var myThreads = (db.threads || []).filter(function (t) { return t.user_id === mu.id; }).length;
       var myReplies = (db.replies || []).filter(function (r) { return r.user_id === mu.id && r.status === 'visible'; }).length;
-      return { user: { id: mu.id, username: mu.username, nickname: mu.nickname || '', role: mu.role || 'user', title: mu.title || '', avatar: mu.avatar || '', bio: mu.bio || '', device_lock: mu.device_lock ? 1 : 0, points: mu.points || 0, pet: mu.pet || 'xiaohei', skin: mu.skin || '', created_at: mu.created_at }, threadCount: myThreads, replyCount: myReplies };
+      return { user: { id: mu.id, username: mu.username, nickname: mu.nickname || '', role: mu.role || 'user', title: mu.title || '', avatar: mu.avatar || '', bio: mu.bio || '', device_lock: mu.device_lock ? 1 : 0, points: mu.points || 0, pet: mu.pet || 'xiaohei', skin: mu.skin || '', email: mu.email || '', email_verified_at: mu.email_verified_at || '', created_at: mu.created_at }, threadCount: myThreads, replyCount: myReplies };
+    }
+
+    // ---------- 邮箱（演示：验证码直接返回在 demoCode 里，不真的发邮件）----------
+    function demoNormEmail(v) {
+      var s = clean(v).toLowerCase();
+      if (!s || s.length > 100 || !/^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$/.test(s)) return '';
+      return s;
+    }
+    function demoMaskEmail(e) {
+      var at = e.indexOf('@'); if (at <= 0) return e;
+      var name = e.slice(0, at), dom = e.slice(at);
+      return (name.length <= 2 ? name.charAt(0) : name.slice(0, 2)) + '***' + dom;
+    }
+    function demoEmailRate(email, purpose) {
+      var list = (db.emailCodes || []).filter(function (c) { return c.email === email && c.purpose === purpose; }).sort(function (a, b) { return b.id - a.id; });
+      if (list.length) {
+        var wait = 60000 - (Date.now() - new Date(list[0].created_at).getTime());
+        if (wait > 0) fail('发送太频繁，请 ' + Math.ceil(wait / 1000) + ' 秒后再试', 429);
+      }
+      var hourAgo = isoAgo(3600000);
+      if ((db.emailCodes || []).filter(function (c) { return c.email === email && c.created_at > hourAgo; }).length >= 5) fail('这个邮箱一小时内最多发送 5 次验证码，请稍后再试', 429);
+      if ((db.emailCodes || []).filter(function (c) { return c.created_at > hourAgo; }).length >= 10) fail('发送验证码太频繁了，请一小时后再试', 429);
+    }
+    function demoNewEmailCode(email, purpose, userId) {
+      var code = ('000000' + (Math.floor(Math.random() * 1000000))).slice(-6);
+      var rec = { id: db.seq.emailCode++, email: email, purpose: purpose, user_id: userId, code: code, attempts: 0, created_at: nowIso(), expires_at: new Date(Date.now() + 10 * 60000).toISOString(), used_at: null };
+      db.emailCodes.push(rec);
+      return rec;
+    }
+    function demoCheckEmailCode(rec, email, code) {
+      if (!rec || rec.used_at) fail('验证码不存在或已失效，请重新获取', 400);
+      if (rec.expires_at <= nowIso()) fail('验证码已过期，请重新获取', 400);
+      if ((rec.attempts || 0) >= 5) fail('验证码错误次数太多，请重新获取', 429);
+      if (String(rec.code) !== String(code || '').trim()) {
+        rec.attempts = (rec.attempts || 0) + 1; save(db);
+        fail('验证码不对，请检查后重试', 400);
+      }
+    }
+    function demoEmailLoginFinish(user) {
+      var ldid = (opt && opt.deviceId) || 'demo-device';
+      var llabel = (opt && opt.deviceLabel) || '演示设备';
+      if (user.device_lock) {
+        if (!db.allowedDevices) db.allowedDevices = [];
+        var myAllow = db.allowedDevices.filter(function (x) { return x.user_id === user.id; });
+        if (!myAllow.length) {
+          db.allowedDevices.push({ user_id: user.id, device_id: ldid, label: llabel, added_at: nowIso() });
+        } else if (!myAllow.some(function (x) { return x.device_id === ldid; })) {
+          recordDemoDevice(db, opt, user.id, false); save(db);
+          fail('该账号已开启设备锁，当前设备未授权。请在已授权的设备上登录，到「个人中心 → 登录设备」或联系管理员授权这台设备。', 403);
+        }
+      }
+      var ltoken = 'demo_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+      db.sessions[ltoken] = user.id;
+      recordDemoDevice(db, opt, user.id, true);
+      save(db);
+      return { ok: true, token: ltoken, user: { id: user.id, username: user.username, nickname: user.nickname || '', role: user.role || 'user', title: user.title || '', avatar: user.avatar || '', bio: user.bio || '', created_at: user.created_at, email: user.email || '' } };
+    }
+
+    if (method === 'POST' && p === '/api/auth/email/send') {
+      var esEmail = demoNormEmail(body.email);
+      if (!esEmail) fail('邮箱格式不对，请检查一下', 400);
+      var esUser = (db.users || []).find(function (u) { return u.email === esEmail && u.email_verified_at; });
+      if (!esUser) fail('这个邮箱还没有绑定账号。请先用账号密码登录，到「个人中心 → 邮箱绑定」绑定后再用邮箱登录', 404);
+      demoEmailRate(esEmail, 'login');
+      var esRec = demoNewEmailCode(esEmail, 'login', esUser.id);
+      save(db);
+      return { ok: true, email: demoMaskEmail(esEmail), cooldown: 60, expireMinutes: 10, demoCode: esRec.code };
+    }
+    if (method === 'POST' && p === '/api/auth/email/login') {
+      var elEmail = demoNormEmail(body.email);
+      var elCode = clean(body.code);
+      if (!elEmail) fail('邮箱格式不对，请检查一下', 400);
+      if (!/^\d{6}$/.test(elCode)) fail('请输入 6 位数字验证码', 400);
+      var elUser = (db.users || []).find(function (u) { return u.email === elEmail && u.email_verified_at; });
+      if (!elUser) fail('这个邮箱还没有绑定账号', 404);
+      var elList = (db.emailCodes || []).filter(function (c) { return c.email === elEmail && c.purpose === 'login' && !c.used_at; }).sort(function (a, b) { return b.id - a.id; });
+      var elRec = elList[0];
+      demoCheckEmailCode(elRec, elEmail, elCode);
+      elRec.used_at = nowIso(); save(db);
+      return demoEmailLoginFinish(elUser);
+    }
+
+    // ---------- 绑定邮箱（演示）----------
+    if (method === 'POST' && p === '/api/me/email/send') {
+      var ebMe = currentUser(db, opt);
+      if (!ebMe) fail('请先登录', 401);
+      var ebEmail = demoNormEmail(body.email);
+      if (!ebEmail) fail('邮箱格式不对，请检查一下（例如 123456@qq.com）', 400);
+      if (ebMe.email === ebEmail && ebMe.email_verified_at) fail('你已经绑定了这个邮箱，不需要重复绑定', 400);
+      if ((db.users || []).some(function (u) { return u.email === ebEmail && u.id !== ebMe.id; })) fail('这个邮箱已经绑定了其他账号，请换一个邮箱', 409);
+      demoEmailRate(ebEmail, 'bind');
+      var ebRec = demoNewEmailCode(ebEmail, 'bind', ebMe.id);
+      save(db);
+      return { ok: true, email: demoMaskEmail(ebEmail), cooldown: 60, expireMinutes: 10, demoCode: ebRec.code };
+    }
+    if (method === 'POST' && p === '/api/me/email/verify') {
+      var evMe = currentUser(db, opt);
+      if (!evMe) fail('请先登录', 401);
+      var evEmail = demoNormEmail(body.email);
+      var evCode = clean(body.code);
+      if (!evEmail) fail('邮箱格式不对，请检查一下', 400);
+      if (!/^\d{6}$/.test(evCode)) fail('请输入 6 位数字验证码', 400);
+      if ((db.users || []).some(function (u) { return u.email === evEmail && u.id !== evMe.id; })) fail('这个邮箱已经绑定了其他账号，请换一个邮箱', 409);
+      var evList = (db.emailCodes || []).filter(function (c) { return c.email === evEmail && c.purpose === 'bind' && c.user_id === evMe.id && !c.used_at; }).sort(function (a, b) { return b.id - a.id; });
+      var evRec = evList[0];
+      demoCheckEmailCode(evRec, evEmail, evCode);
+      evRec.used_at = nowIso();
+      evMe.email = evEmail; evMe.email_verified_at = nowIso();
+      demoLog(db, opt, 'email_bind', 'user#' + evMe.id + ' -> ' + demoMaskEmail(evEmail));
+      save(db);
+      return { ok: true, email: evEmail, email_verified_at: evMe.email_verified_at };
+    }
+    if (method === 'POST' && p === '/api/me/email/unbind') {
+      var euMe = currentUser(db, opt);
+      if (!euMe) fail('请先登录', 401);
+      if (!euMe.email) fail('你还没有绑定邮箱', 400);
+      if (clean(body.confirm) !== '解绑') fail('确认解绑请输入「解绑」两个字', 400);
+      var oldEm = euMe.email;
+      euMe.email = ''; euMe.email_verified_at = '';
+      db.emailCodes = (db.emailCodes || []).filter(function (c) { return !(c.email === oldEm && c.user_id === euMe.id && c.purpose === 'bind'); });
+      demoLog(db, opt, 'email_unbind', 'user#' + euMe.id + ' -x- ' + demoMaskEmail(oldEm));
+      save(db);
+      return { ok: true };
     }
 
     if (method === 'GET' && p === '/api/me/threads') {

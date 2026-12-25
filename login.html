@@ -46,6 +46,23 @@
         </div>
       </form>
 
+      <!-- 邮箱验证码登录（需先在个人中心绑定邮箱） -->
+      <form id="emailLoginForm" hidden autocomplete="on">
+        <label for="elEmail">绑定邮箱 <span class="opt">（需先在「个人中心 → 邮箱绑定」绑定）</span></label>
+        <input type="email" id="elEmail" maxlength="100" placeholder="你绑定的邮箱，例如 123456@qq.com" autocomplete="email" spellcheck="false">
+        <label for="elCode">邮箱验证码</label>
+        <div class="captcha-row">
+          <input type="text" id="elCode" maxlength="6" inputmode="numeric" placeholder="6 位数字验证码" autocomplete="one-time-code" style="text-transform:none;letter-spacing:2px">
+          <button type="button" class="btn small" id="elSendBtn">获取验证码</button>
+        </div>
+        <div class="form-foot">
+          <span class="form-msg" id="elMsg"></span>
+          <button class="btn primary" type="submit" id="elSubmit">登录</button>
+        </div>
+      </form>
+
+      <p class="auth-switch" id="loginSwitch"><a href="javascript:void(0)" class="blue-link" id="loginModeToggle">用邮箱验证码登录 →</a></p>
+
       <!-- 注册 -->
       <form id="registerForm" hidden autocomplete="on">
         <label for="rUser">用户名 <span class="opt">（2～16 位，中文/字母/数字/下划线）</span></label>
@@ -66,7 +83,7 @@
         </div>
       </form>
 
-      <p class="auth-note">登录后就可以发帖、回复、收藏喜欢的帖子 · 密码只保存加密后的结果<br>登录时会记录 IP 与设备信息，仅用于账号安全与违规处理，不对外公开<br><a class="blue-link" href="terms.html" target="_blank" id="termsLink">查看《用户协议与免责声明》</a></p>
+      <p class="auth-note">登录后就可以发帖、回复、收藏喜欢的帖子 · 密码只保存加密后的结果<br>可选在个人中心绑定邮箱，用邮箱验证码登录（不绑定也能正常用密码登录）<br>登录时会记录 IP 与设备信息，仅用于账号安全与违规处理，不对外公开<br><a class="blue-link" href="terms.html" target="_blank" id="termsLink">查看《用户协议与免责声明》</a></p>
     </div>
 
     <footer>
@@ -124,7 +141,7 @@
         </ol>
         <h4>五、隐私与信息安全</h4>
         <ol>
-          <li><b>我们会收集的信息：</b>注册/登录时你提供的用户名、密码（仅保存加密后的结果）、可选的头像、昵称、简介；你发布的帖子、回复、图片、投票、收藏、黑名单、私聊消息、通知；登录/注册时的 IP 地址、设备信息（浏览器类型、系统、随机设备编号）、登录时间与操作日志。</li>
+          <li><b>我们会收集的信息：</b>注册/登录时你提供的用户名、密码（仅保存加密后的结果）、可选的头像、昵称、简介、可选绑定的邮箱（仅用于邮箱验证码登录与账号安全）；你发布的帖子、回复、图片、投票、收藏、黑名单、私聊消息、通知；登录/注册时的 IP 地址、设备信息（浏览器类型、系统、随机设备编号）、登录时间与操作日志。</li>
           <li><b>使用目的：</b>仅用于账号安全（密码错误锁定、设备锁）、防止刷屏/攻击、违规处理、纠纷核查及改进服务；不会用于商业用途，不会出售、出租你的个人信息。</li>
           <li><b>谁可以看到：</b>昵称、头衔、头像、简介、公开帖子与回复对所有访客可见；IP、登录设备、登录记录仅管理员在后台可见，不对外公开；私聊内容原则上仅你和对方可见，管理员默认看不到任何私聊内容，只有在至少一方用户明确同意（同意调取，7 天内有效、可撤回）后，管理员才能查看对应会话记录，且每次查看均会留痕；匿名帖子普通用户看不到作者账号，但管理员后台仍可见。</li>
           <li><b>安全措施：</b>我们采取密码加密存储、接口限流、内容校验、权限控制等合理措施；但互联网环境下不存在绝对安全，若因黑客攻击、系统漏洞、不可抗力或第三方原因造成信息泄露、丢失或服务中断，本站将在法律允许范围内免责，并及时采取补救措施。</li>
@@ -234,13 +251,33 @@
       var tabRegister = document.getElementById('tabRegister');
       var loginForm = document.getElementById('loginForm');
       var registerForm = document.getElementById('registerForm');
+      var emailLoginForm = document.getElementById('emailLoginForm');
+      var loginSwitch = document.getElementById('loginSwitch');
+      var loginModeToggle = document.getElementById('loginModeToggle');
+      var loginMode = 'password';
+      function setLoginMode(mode) {
+        loginMode = mode;
+        var isEmail = mode === 'email';
+        loginForm.hidden = isEmail;
+        emailLoginForm.hidden = !isEmail;
+        loginModeToggle.textContent = isEmail ? '← 用账号密码登录' : '用邮箱验证码登录 →';
+      }
+      loginModeToggle.addEventListener('click', function () {
+        setLoginMode(loginMode === 'email' ? 'password' : 'email');
+      });
 
       function switchTab(tab) {
         var isLogin = tab === 'login';
         tabLogin.classList.toggle('active', isLogin);
         tabRegister.classList.toggle('active', !isLogin);
-        loginForm.hidden = !isLogin;
         registerForm.hidden = isLogin;
+        loginSwitch.hidden = !isLogin;
+        if (isLogin) {
+          setLoginMode(loginMode);
+        } else {
+          loginForm.hidden = true;
+          emailLoginForm.hidden = true;
+        }
         if (!isLogin && !captchaId) loadCaptcha();
       }
       tabLogin.addEventListener('click', function () { switchTab('login'); });
@@ -273,6 +310,63 @@
           msg.textContent = err.message;
           msg.className = 'form-msg err';
           btn.disabled = false; btn.textContent = '登录';
+        }
+      });
+
+      // ===== 邮箱验证码登录 =====
+      var elEmail = document.getElementById('elEmail');
+      var elCode = document.getElementById('elCode');
+      var elSendBtn = document.getElementById('elSendBtn');
+      var elMsg = document.getElementById('elMsg');
+      var elSubmit = document.getElementById('elSubmit');
+      var elTimer = null;
+      function isEmailOk(s) { return /^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$/i.test(String(s || '').trim()); }
+      function elCountdown(sec) {
+        if (elTimer) clearInterval(elTimer);
+        var left = Math.max(1, parseInt(sec, 10) || 60);
+        elSendBtn.disabled = true;
+        elSendBtn.textContent = left + ' 秒后重发';
+        elTimer = setInterval(function () {
+          left--;
+          if (left <= 0) {
+            clearInterval(elTimer); elTimer = null;
+            elSendBtn.disabled = false; elSendBtn.textContent = '获取验证码';
+          } else {
+            elSendBtn.textContent = left + ' 秒后重发';
+          }
+        }, 1000);
+      }
+      elSendBtn.addEventListener('click', async function () {
+        elMsg.textContent = ''; elMsg.className = 'form-msg';
+        var email = elEmail.value.trim().toLowerCase();
+        if (!isEmailOk(email)) { elMsg.textContent = '邮箱格式不对，请检查一下'; elMsg.className = 'form-msg err'; return; }
+        elSendBtn.disabled = true; elSendBtn.textContent = '发送中…';
+        try {
+          var r = await WF.api('/api/auth/email/send', { method: 'POST', body: { email: email } });
+          elMsg.textContent = '验证码已发送到 ' + (r.email || email) + '，10 分钟内有效';
+          elMsg.className = 'form-msg ok';
+          elCountdown(r.cooldown || 60);
+          if (r.demoCode) { elCode.value = r.demoCode; elMsg.textContent += '（演示验证码：' + r.demoCode + '，已自动填入）'; }
+        } catch (err) {
+          elMsg.textContent = err.message; elMsg.className = 'form-msg err';
+          elSendBtn.disabled = false; elSendBtn.textContent = '获取验证码';
+        }
+      });
+      emailLoginForm.addEventListener('submit', async function (e) {
+        e.preventDefault();
+        elMsg.textContent = ''; elMsg.className = 'form-msg';
+        var email = elEmail.value.trim().toLowerCase();
+        var code = elCode.value.trim();
+        if (!isEmailOk(email)) { elMsg.textContent = '邮箱格式不对，请检查一下'; elMsg.className = 'form-msg err'; return; }
+        if (!/^\d{6}$/.test(code)) { elMsg.textContent = '请输入 6 位数字验证码'; elMsg.className = 'form-msg err'; return; }
+        elSubmit.disabled = true; elSubmit.textContent = '登录中…';
+        try {
+          var res = await WF.api('/api/auth/email/login', { method: 'POST', body: { email: email, code: code } });
+          WF.setToken(res.token);
+          goAfterLogin();
+        } catch (err) {
+          elMsg.textContent = err.message; elMsg.className = 'form-msg err';
+          elSubmit.disabled = false; elSubmit.textContent = '登录';
         }
       });
 

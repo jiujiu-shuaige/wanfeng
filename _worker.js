@@ -628,6 +628,59 @@ const api = {
         return json({ ok: true, token, user: { id: user.id, username: user.username, nickname: user.nickname || '', role: user.role || 'user', title: user.title || '', avatar: user.avatar || '', bio: user.bio || '', points: user.points || 0, pet: user.pet || 'xiaohei', skin: user.skin || '', created_at: user.created_at } }, 200, h);
       }
 
+      // ---------- 邮箱验证码登录 ----------
+      if (request.method === 'POST' && path === '/api/auth/email/send') {
+        const body = await readJson(request);
+        const email = normEmail(body.email);
+        if (!email) return json({ error: '邮箱格式不对，请检查一下' }, 400, h);
+        const target = await env.DB.prepare('SELECT id, username FROM users WHERE email = ? AND email_verified_at IS NOT NULL').bind(email).first();
+        if (!target) return json({ error: '这个邮箱还没有绑定账号。请先用账号密码登录，到「个人中心 → 邮箱绑定」绑定后再用邮箱登录' }, 404, h);
+        const rate = await emailSendRate(env, email, 'login', cip);
+        if (rate) return json({ error: rate.error }, rate.status, h);
+        const code = genEmailCode();
+        const exp = new Date(Date.now() + 10 * 60000).toISOString();
+        const ch = await emailCodeHash(email, code, exp);
+        const ins = await env.DB.prepare("INSERT INTO email_codes (email, purpose, user_id, code_hash, attempts, ip, created_at, expires_at) VALUES (?, 'login', ?, ?, 0, ?, ?, ?)")
+          .bind(email, target.id, ch, cip, now, exp).run();
+        const sent = await sendEmailCode(env, email, code, 'login');
+        if (!sent.ok) {
+          try { await env.DB.prepare('DELETE FROM email_codes WHERE id = ?').bind(ins.meta.last_row_id).run(); } catch (e) {}
+          return json({ error: sent.error }, sent.status || 502, h);
+        }
+        return json({ ok: true, email: maskEmail(email), cooldown: 60, expireMinutes: 10 }, 200, h);
+      }
+
+      if (request.method === 'POST' && path === '/api/auth/email/login') {
+        const body = await readJson(request);
+        const email = normEmail(body.email);
+        const code = String(body.code == null ? '' : body.code).trim();
+        if (!email) return json({ error: '邮箱格式不对，请检查一下' }, 400, h);
+        if (!/^\d{6}$/.test(code)) return json({ error: '请输入 6 位数字验证码' }, 400, h);
+        const user = await env.DB.prepare('SELECT id, username, nickname, role, title, avatar, bio, device_lock, COALESCE(points, 0) AS points, COALESCE(pet, \'xiaohei\') AS pet, COALESCE(skin, \'\') AS skin, email, email_verified_at, created_at FROM users WHERE email = ? AND email_verified_at IS NOT NULL').bind(email).first();
+        if (!user) return json({ error: '这个邮箱还没有绑定账号' }, 404, h);
+        const row = await env.DB.prepare("SELECT id, user_id, code_hash, attempts, expires_at FROM email_codes WHERE email = ? AND purpose = 'login' AND used_at IS NULL ORDER BY id DESC LIMIT 1").bind(email).first();
+        const vr = await checkEmailCode(env, row, email, code, now);
+        if (!vr.ok) return json({ error: vr.error }, vr.status, h);
+        const up = await env.DB.prepare('UPDATE email_codes SET used_at = ? WHERE id = ? AND used_at IS NULL').bind(now, row.id).run();
+        if (!up.meta || !up.meta.changes) return json({ error: '验证码已失效，请重新获取' }, 400, h);
+
+        const dev = getDevice(request, iph);
+        if (user.device_lock) {
+          const allowed = await env.DB.prepare('SELECT device_id FROM allowed_devices WHERE user_id = ?').bind(user.id).all();
+          const ids = (allowed.results || []).map(function (r) { return r.device_id; });
+          if (ids.length === 0) {
+            await env.DB.prepare('INSERT OR IGNORE INTO allowed_devices (user_id, device_id, label, added_at) VALUES (?, ?, ?, ?)')
+              .bind(user.id, dev.id, dev.label, now).run();
+          } else if (ids.indexOf(dev.id) === -1) {
+            await recordLogin(env, user.id, dev, iph, 0, now, cip);
+            return json({ error: '该账号已开启设备锁，当前设备未授权（设备编号 ' + dev.id.slice(0, 8) + '…）。请在已授权的设备上登录，到「个人中心 → 登录设备」或联系管理员授权这台设备。' }, 403, h);
+          }
+        }
+        const token = await createSession(env, user.id, dev.id, dev.label);
+        await recordLogin(env, user.id, dev, iph, 1, now, cip);
+        return json({ ok: true, token, user: { id: user.id, username: user.username, nickname: user.nickname || '', role: user.role || 'user', title: user.title || '', avatar: user.avatar || '', bio: user.bio || '', points: user.points || 0, pet: user.pet || 'xiaohei', skin: user.skin || '', created_at: user.created_at } }, 200, h);
+      }
+
       if (request.method === 'POST' && path === '/api/auth/logout') {
         const token = request.headers.get('X-Session-Token') || '';
         if (token) {
@@ -642,7 +695,66 @@ const api = {
         if (!user) return json({ error: '未登录' }, 401, h);
         const tc = await env.DB.prepare('SELECT COUNT(*) AS c FROM threads WHERE user_id = ?').bind(user.id).first();
         const rc = await env.DB.prepare("SELECT COUNT(*) AS c FROM replies WHERE user_id = ? AND status = 'visible'").bind(user.id).first();
-        return json({ user: { id: user.id, username: user.username, nickname: user.nickname || '', role: user.role || 'user', title: user.title || '', avatar: user.avatar || '', bio: user.bio || '', device_lock: user.device_lock ? 1 : 0, points: user.points || 0, pet: user.pet || 'xiaohei', skin: user.skin || '', created_at: user.created_at }, threadCount: (tc && tc.c) || 0, replyCount: (rc && rc.c) || 0 }, 200, h);
+        return json({ user: { id: user.id, username: user.username, nickname: user.nickname || '', role: user.role || 'user', title: user.title || '', avatar: user.avatar || '', bio: user.bio || '', device_lock: user.device_lock ? 1 : 0, points: user.points || 0, pet: user.pet || 'xiaohei', skin: user.skin || '', email: user.email || '', email_verified_at: user.email_verified_at || '', created_at: user.created_at }, threadCount: (tc && tc.c) || 0, replyCount: (rc && rc.c) || 0 }, 200, h);
+      }
+
+      // ---------- 绑定邮箱（可选）----------
+      if (request.method === 'POST' && path === '/api/me/email/send') {
+        const user = await getAuthUser(request, env);
+        if (!user) return json({ error: '请先登录' }, 401, h);
+        const body = await readJson(request);
+        const email = normEmail(body.email);
+        if (!email) return json({ error: '邮箱格式不对，请检查一下（例如 123456@qq.com）' }, 400, h);
+        const ur = await env.DB.prepare('SELECT email, email_verified_at FROM users WHERE id = ?').bind(user.id).first();
+        if (ur && ur.email === email && ur.email_verified_at) return json({ error: '你已经绑定了这个邮箱，不需要重复绑定' }, 400, h);
+        const other = await env.DB.prepare('SELECT id FROM users WHERE email = ? AND id <> ?').bind(email, user.id).first();
+        if (other) return json({ error: '这个邮箱已经绑定了其他账号，请换一个邮箱' }, 409, h);
+        const rate = await emailSendRate(env, email, 'bind', cip);
+        if (rate) return json({ error: rate.error }, rate.status, h);
+        const code = genEmailCode();
+        const exp = new Date(Date.now() + 10 * 60000).toISOString();
+        const ch = await emailCodeHash(email, code, exp);
+        const ins = await env.DB.prepare("INSERT INTO email_codes (email, purpose, user_id, code_hash, attempts, ip, created_at, expires_at) VALUES (?, 'bind', ?, ?, 0, ?, ?, ?)")
+          .bind(email, user.id, ch, cip, now, exp).run();
+        const sent = await sendEmailCode(env, email, code, 'bind');
+        if (!sent.ok) {
+          try { await env.DB.prepare('DELETE FROM email_codes WHERE id = ?').bind(ins.meta.last_row_id).run(); } catch (e) {}
+          return json({ error: sent.error }, sent.status || 502, h);
+        }
+        return json({ ok: true, email: maskEmail(email), cooldown: 60, expireMinutes: 10 }, 200, h);
+      }
+
+      if (request.method === 'POST' && path === '/api/me/email/verify') {
+        const user = await getAuthUser(request, env);
+        if (!user) return json({ error: '请先登录' }, 401, h);
+        const body = await readJson(request);
+        const email = normEmail(body.email);
+        const code = String(body.code == null ? '' : body.code).trim();
+        if (!email) return json({ error: '邮箱格式不对，请检查一下' }, 400, h);
+        if (!/^\d{6}$/.test(code)) return json({ error: '请输入 6 位数字验证码' }, 400, h);
+        const other = await env.DB.prepare('SELECT id FROM users WHERE email = ? AND id <> ?').bind(email, user.id).first();
+        if (other) return json({ error: '这个邮箱已经绑定了其他账号，请换一个邮箱' }, 409, h);
+        const row = await env.DB.prepare("SELECT id, user_id, code_hash, attempts, expires_at FROM email_codes WHERE email = ? AND purpose = 'bind' AND user_id = ? AND used_at IS NULL ORDER BY id DESC LIMIT 1").bind(email, user.id).first();
+        const vr = await checkEmailCode(env, row, email, code, now);
+        if (!vr.ok) return json({ error: vr.error }, vr.status, h);
+        const up = await env.DB.prepare('UPDATE email_codes SET used_at = ? WHERE id = ? AND used_at IS NULL').bind(now, row.id).run();
+        if (!up.meta || !up.meta.changes) return json({ error: '验证码已失效，请重新获取' }, 400, h);
+        await env.DB.prepare('UPDATE users SET email = ?, email_verified_at = ? WHERE id = ?').bind(email, now, user.id).run();
+        await logSecurity(request, env, 'email_bind', 'user#' + user.id + ' -> ' + maskEmail(email));
+        return json({ ok: true, email: email, email_verified_at: now }, 200, h);
+      }
+
+      if (request.method === 'POST' && path === '/api/me/email/unbind') {
+        const user = await getAuthUser(request, env);
+        if (!user) return json({ error: '请先登录' }, 401, h);
+        const ur = await env.DB.prepare('SELECT email FROM users WHERE id = ?').bind(user.id).first();
+        if (!ur || !ur.email) return json({ error: '你还没有绑定邮箱' }, 400, h);
+        const body = await readJson(request);
+        if (String(body.confirm || '').trim() !== '解绑') return json({ error: '确认解绑请输入「解绑」两个字' }, 400, h);
+        await env.DB.prepare('UPDATE users SET email = NULL, email_verified_at = NULL WHERE id = ?').bind(user.id).run();
+        await env.DB.prepare("DELETE FROM email_codes WHERE email = ? AND user_id = ? AND purpose = 'bind'").bind(ur.email, user.id).run();
+        await logSecurity(request, env, 'email_unbind', 'user#' + user.id + ' -x- ' + maskEmail(ur.email));
+        return json({ ok: true }, 200, h);
       }
 
       if (request.method === 'GET' && path === '/api/me/threads') {
@@ -2212,13 +2324,98 @@ async function pbkdf2Hash(password, saltHex) {
   return bytesToHex(new Uint8Array(bits));
 }
 
+// ===== 邮箱验证码（绑定邮箱 / 邮箱登录）=====
+function normEmail(v) {
+  const s = String(v == null ? '' : v).trim().toLowerCase();
+  if (!s || s.length > 100) return '';
+  if (!/^[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}$/.test(s)) return '';
+  return s;
+}
+
+function maskEmail(e) {
+  e = String(e || '');
+  const at = e.indexOf('@');
+  if (at <= 0) return e;
+  const name = e.slice(0, at), dom = e.slice(at);
+  if (name.length <= 2) return name.charAt(0) + '***' + dom;
+  return name.slice(0, 2) + '***' + dom;
+}
+
+function genEmailCode() {
+  const a = crypto.getRandomValues(new Uint32Array(1))[0] % 1000000;
+  return ('000000' + a).slice(-6);
+}
+
+async function emailCodeHash(email, code, exp) {
+  return sha256Hex('wf-email|' + email + '|' + code + '|' + exp);
+}
+
+// 发送频率限制：同邮箱同用途 60 秒 1 次、同邮箱 1 小时 5 次、同 IP 1 小时 10 次
+async function emailSendRate(env, email, purpose, ip) {
+  const last = await env.DB.prepare('SELECT created_at FROM email_codes WHERE email = ? AND purpose = ? ORDER BY id DESC LIMIT 1').bind(email, purpose).first();
+  if (last) {
+    const wait = 60000 - (Date.now() - new Date(last.created_at).getTime());
+    if (wait > 0) return { error: '发送太频繁，请 ' + Math.ceil(wait / 1000) + ' 秒后再试', status: 429 };
+  }
+  const hourAgo = new Date(Date.now() - 3600000).toISOString();
+  const em = await env.DB.prepare('SELECT COUNT(*) AS c FROM email_codes WHERE email = ? AND created_at > ?').bind(email, hourAgo).first();
+  if (em && em.c >= 5) return { error: '这个邮箱一小时内最多发送 5 次验证码，请稍后再试', status: 429 };
+  const ipc = await env.DB.prepare('SELECT COUNT(*) AS c FROM email_codes WHERE ip = ? AND created_at > ?').bind(ip || '', hourAgo).first();
+  if (ipc && ipc.c >= 10) return { error: '发送验证码太频繁了，请一小时后再试', status: 429 };
+  return null;
+}
+
+async function checkEmailCode(env, row, email, code, now) {
+  if (!row || row.used_at) return { ok: false, error: '验证码不存在或已失效，请重新获取', status: 400 };
+  if (row.expires_at <= now) return { ok: false, error: '验证码已过期，请重新获取', status: 400 };
+  if ((row.attempts || 0) >= 5) return { ok: false, error: '验证码错误次数太多，请重新获取', status: 429 };
+  const h = await emailCodeHash(email, code, row.expires_at);
+  if (!safeEqual(h, row.code_hash)) {
+    await env.DB.prepare('UPDATE email_codes SET attempts = COALESCE(attempts, 0) + 1 WHERE id = ?').bind(row.id).run();
+    return { ok: false, error: '验证码不对，请检查后重试', status: 400 };
+  }
+  return { ok: true };
+}
+
+async function sendEmailCode(env, to, code, purpose) {
+  const key = env.RESEND_API_KEY;
+  if (!key) return { ok: false, status: 503, error: '邮箱服务还没配置好（缺少 RESEND_API_KEY），请稍后再试或联系管理员' };
+  const from = env.MAIL_FROM || '晚风仍在 <noreply@wanfengjiu.top>';
+  const isBind = purpose === 'bind';
+  const title = isBind ? '绑定邮箱验证码' : '登录验证码';
+  const subject = '【晚风仍在】' + title + '：' + code;
+  const html = '<div style="font-family:Microsoft YaHei,Arial,sans-serif;max-width:460px;margin:0 auto;padding:24px;background:#fff9f0;border-radius:14px;color:#24304a">' +
+    '<h2 style="margin:0 0 6px;color:#ff7a45;font-size:20px">晚风仍在 · 校园树洞</h2>' +
+    '<p style="margin:0 0 18px;color:#7a859c;font-size:13px">校园树洞 · 发帖 · 回复 · 分享</p>' +
+    '<p style="font-size:15px;margin:0 0 10px">你正在进行「' + (isBind ? '绑定邮箱' : '邮箱验证码登录') + '」，验证码是：</p>' +
+    '<p style="font-size:34px;font-weight:700;letter-spacing:8px;color:#ff7a45;margin:14px 0 18px">' + code + '</p>' +
+    '<p style="font-size:13px;color:#4a5568;line-height:1.7;margin:0 0 6px">验证码 <b>10 分钟</b>内有效，只能使用一次。请勿转发给任何人。</p>' +
+    '<p style="font-size:12px;color:#8a94a8;line-height:1.7;margin:0">如果不是你本人操作，忽略这封邮件即可，你的账号不会有任何变化。<br>网址：<a href="https://wanfengjiu.top" style="color:#3d8bfd">https://wanfengjiu.top</a></p></div>';
+  const text = '【晚风仍在】' + title + '：' + code + '\n\n验证码 10 分钟内有效，只能使用一次，请勿转发给任何人。\n如果不是你本人操作，忽略这封邮件即可。\nhttps://wanfengjiu.top';
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: { 'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: from, to: [to], subject: subject, html: html, text: text })
+    });
+    if (!res.ok) {
+      let msg = '';
+      try { const j = await res.json(); msg = (j && (j.message || j.error)) || ''; } catch (e) {}
+      return { ok: false, status: 502, error: '验证码邮件发送失败，请稍后再试' + (msg ? '（' + String(msg).slice(0, 60) + '）' : '') };
+    }
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, status: 502, error: '验证码邮件发送失败（网络异常），请稍后再试' };
+  }
+}
+
 async function getAuthUser(request, env) {
   const token = request.headers.get('X-Session-Token') || '';
   if (!token) return null;
   const th = await sha256Hex(token);
   const now = new Date().toISOString();
   const row = await env.DB.prepare(
-    "SELECT u.id, u.username, u.nickname, u.role, u.title, u.avatar, u.bio, u.device_lock, COALESCE(u.points, 0) AS points, COALESCE(u.pet, 'xiaohei') AS pet, COALESCE(u.skin, '') AS skin, u.created_at, s.device_id AS session_device FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?"
+    "SELECT u.id, u.username, u.nickname, u.role, u.title, u.avatar, u.bio, u.device_lock, COALESCE(u.points, 0) AS points, COALESCE(u.pet, 'xiaohei') AS pet, COALESCE(u.skin, '') AS skin, u.email, u.email_verified_at, u.created_at, s.device_id AS session_device FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.expires_at > ?"
   ).bind(th, now).first();
   if (!row) return null;
   // 设备锁：每个账号单独控制（开启后只允许在已授权设备上使用）

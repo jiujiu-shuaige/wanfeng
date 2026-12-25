@@ -178,7 +178,8 @@ window.CONFIG = {
     // 防止 ?next= 被拿去跳到外站或 javascript: 等危险地址（白名单）
     safeNext: function (next) {
       if (!next) return 'index.html';
-      if (/^(index\.html|me\.html|admin\.html)$/.test(next)) return next;
+      if (/^(index\.html|me\.html|admin\.html|points\.html|inbox\.html)$/.test(next)) return next;
+      if (/^inbox\.html\?chat=\d+$/.test(next)) return next;
       if (/^(thread|user)\.html\?id=\d+$/.test(next)) return next;
       return 'index.html';
     },
@@ -191,7 +192,7 @@ window.CONFIG = {
         if (c.notice) { el.textContent = c.notice; el.hidden = false; }
       });
       document.querySelectorAll('[data-site-tags]').forEach(function (el) {
-        el.innerHTML = (c.tags || []).map(function (t) { return '<option>' + window.WF.esc(t) + '</option>'; }).join('');
+        el.innerHTML = (c.tags || []).filter(function (t) { return t !== '投票'; }).map(function (t) { return '<option>' + window.WF.esc(t) + '</option>'; }).join('');
       });
       var y = document.getElementById('year');
       if (y) y.textContent = new Date().getFullYear();
@@ -199,6 +200,69 @@ window.CONFIG = {
       if (window.WF && window.WF.injectNavExtras) window.WF.injectNavExtras();
       if (window.WF && window.WF.injectFooterLinks) window.WF.injectFooterLinks();
       if (window.WF && window.WF.injectMobileNav) window.WF.injectMobileNav();
+      if (window.WF && window.WF.injectDashedFx) window.WF.injectDashedFx();
+    },
+
+    // Dashed 风格外观钩子：顶部滚动进度条 + CRT 扫描线开关（本地持久化）
+    injectDashedFx: function () {
+      // 1) 顶部滚动进度条
+      if (!document.getElementById('scrollbar')) {
+        var bar = document.createElement('div');
+        bar.id = 'scrollbar';
+        bar.setAttribute('aria-hidden', 'true');
+        document.body.appendChild(bar);
+      }
+      function updateBar() {
+        var bar = document.getElementById('scrollbar');
+        if (!bar) return;
+        var doc = document.documentElement;
+        var max = (doc.scrollHeight || document.body.scrollHeight) - window.innerHeight;
+        var pct = max > 0 ? (window.pageYOffset || doc.scrollTop || 0) / max * 100 : 0;
+        bar.style.width = Math.max(0, Math.min(100, pct)) + '%';
+      }
+      if (!window.__wfBarBound) {
+        window.__wfBarBound = true;
+        window.addEventListener('scroll', updateBar, { passive: true });
+        window.addEventListener('resize', updateBar);
+        window.addEventListener('load', updateBar);
+      }
+
+      // 2) CRT 扫描线开关：默认开启；按系统减弱动效偏好时默认关闭
+      function getCrtPref() {
+        try {
+          var v = localStorage.getItem('wf_crt');
+          if (v === 'off' || v === 'on') return v;
+        } catch (e) {}
+        var reduced = false;
+        try { reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e2) {}
+        return reduced ? 'off' : 'on';
+      }
+      function applyCrt() {
+        var on = getCrtPref() === 'on';
+        document.body.classList.toggle('crt-off', !on);
+        var btns = document.querySelectorAll('.crt-toggle');
+        for (var i = 0; i < btns.length; i++) {
+          btns[i].textContent = on ? 'CRT: ON' : 'CRT: OFF';
+          btns[i].classList.toggle('off', !on);
+          btns[i].setAttribute('aria-pressed', on ? 'true' : 'false');
+          btns[i].title = on ? '关闭 CRT 扫描线效果' : '开启 CRT 扫描线效果';
+        }
+      }
+      var nav = document.querySelector('.topbar .nav');
+      if (nav && !document.getElementById('crtToggle')) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.id = 'crtToggle';
+        btn.className = 'crt-toggle';
+        btn.addEventListener('click', function () {
+          var next = getCrtPref() === 'on' ? 'off' : 'on';
+          try { localStorage.setItem('wf_crt', next); } catch (e) {}
+          applyCrt();
+        });
+        nav.appendChild(btn);
+      }
+      applyCrt();
+      updateBar();
     },
 
     // 每个页面底部统一加：隐私政策 / 用户协议 / 投诉举报 / 帮助中心

@@ -1,7 +1,7 @@
 /* 晚风仍在 · Service Worker（只缓存静态资源，加速回访）
    注意：以后修改了 app.js / style.css / pet.js / pet 图片后，把下面的 CACHE_VERSION 加 1（例如 v1 -> v2），
    访客浏览器会自动安装新 SW 并清掉旧缓存；HTML 和 /api/ 接口一律不缓存，避免旧内容/隐私问题。 */
-const CACHE_VERSION = 'v5';
+const CACHE_VERSION = 'v7';
 const CACHE_NAME = 'wanfeng-static-' + CACHE_VERSION;
 const PRECACHE = ['/app.js', '/style.css', '/pet.js', '/share-cover.png', '/pet/sit.webp', '/pet/lid.webp'];
 

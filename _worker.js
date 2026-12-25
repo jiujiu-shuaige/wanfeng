@@ -249,7 +249,7 @@ const api = {
         const blockedIds = viewer ? await getBlockedIds(env, viewer.id) : [];
         if (thread.user_id && blockedIds.indexOf(thread.user_id) !== -1) return json({ error: '帖子不存在或已被删除' }, 404, h);
         const replies = await env.DB.prepare(
-          "SELECT r.id, r.thread_id, r.content, r.nickname, r.reply_to, r.created_at, r.user_id AS author_id, COALESCE(u.title, '') AS author_title, COALESCE(u.role, 'user') AS author_role FROM replies r LEFT JOIN users u ON u.id = r.user_id WHERE r.thread_id = ? AND r.status = 'visible' ORDER BY r.id ASC"
+          "SELECT r.id, r.thread_id, r.content, r.nickname, r.reply_to, r.created_at, r.user_id AS author_id, COALESCE(r.anonymous, 0) AS anonymous, COALESCE(u.title, '') AS author_title, COALESCE(u.role, 'user') AS author_role FROM replies r LEFT JOIN users u ON u.id = r.user_id WHERE r.thread_id = ? AND r.status = 'visible' ORDER BY r.id ASC"
         ).bind(id).all();
         const likeCount = await env.DB.prepare('SELECT COUNT(*) AS c FROM likes WHERE thread_id = ?').bind(id).first();
         const liked = await env.DB.prepare('SELECT 1 AS x FROM likes WHERE thread_id = ? AND ip_hash = ?').bind(id, iph).first();
@@ -346,6 +346,8 @@ const api = {
         const content = clean(body.content);
         const tagList = await getTags(env);
         const reqTag = clean(body.tag);
+        // 「投票」分区只由管理员通过 /api/admin/polls 创建，普通发帖不允许选它，否则会出现没有投票的“投票帖”
+        if (reqTag === '投票') return json({ error: '「投票」分区只能由管理员发起投票，请选择其他分区' }, 400, h);
         const tag = tagList.includes(reqTag) ? reqTag : (tagList.includes('闲聊') ? '闲聊' : (tagList[0] || '闲聊'));
         const nickname = user.nickname || user.username;
         const anonymous = Number(body.anonymous) ? 1 : 0;
@@ -386,6 +388,7 @@ const api = {
         const body = await readJson(request);
         const user = await getAuthUser(request, env);
         if (!user) return json({ error: '请先登录再回复' }, 401, h);
+        if (thread.user_id && await isBlockedBetween(env, user.id, thread.user_id)) return json({ error: '无法回复该帖子' }, 403, h);
         const content = clean(body.content);
         const nickname = user.nickname || user.username;
         const anonymous = Number(body.anonymous) ? 1 : 0;
@@ -403,6 +406,7 @@ const api = {
           replyTarget = await env.DB.prepare("SELECT id, user_id FROM replies WHERE id = ? AND thread_id = ? AND status = 'visible'")
             .bind(replyTo, id).first();
           if (!replyTarget) replyTo = null;
+          else if (replyTarget.user_id && replyTarget.user_id !== user.id && await isBlockedBetween(env, user.id, replyTarget.user_id)) return json({ error: '无法回复该内容' }, 403, h);
         }
 
         const recent = await env.DB.prepare('SELECT COUNT(*) AS c FROM replies WHERE ip_hash = ? AND created_at > ?')
@@ -419,23 +423,8 @@ const api = {
           await env.DB.prepare('INSERT INTO images (thread_id, user_id, reply_id, mime, data, thumb, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
             .bind(id, user.id, replyId, rimgs.list[i].mime, rimgs.list[i].b64, rimgs.list[i].thumb || '', now).run();
         }
-        // 信箱通知：回复了帖子 / 回复了某条回复
-        try {
-          const dn = anonymous ? '匿名同学' : (user.nickname || user.username);
-          const snip = String(content || '（图片）').replace(/\s+/g, ' ').slice(0, 40);
-          if (thread.user_id && thread.user_id !== user.id) {
-            await addNotification(env, thread.user_id, 'reply', {
-              from_user_id: user.id, thread_id: id, reply_id: replyId,
-              text: dn + ' 回复了你的帖子《' + String(thread.title || '').slice(0, 28) + '》：' + snip
-            });
-          }
-          if (replyTarget && replyTarget.user_id && replyTarget.user_id !== user.id && replyTarget.user_id !== thread.user_id) {
-            await addNotification(env, replyTarget.user_id, 'reply', {
-              from_user_id: user.id, thread_id: id, reply_id: replyId,
-              text: dn + ' 回复了你的回复：' + snip
-            });
-          }
-        } catch (e) {}
+        // 先审后发：待审核回复不提前发通知，等管理员通过后再通知
+        if (status === 'visible') await notifyReply(env, replyId);
         return json({ ok: true, id: replyId, nickname: anonymous ? '匿名同学' : nickname, anonymous, pending, imageCount: rimgs.list.length }, 201, h);
       }
 
@@ -537,9 +526,14 @@ const api = {
         if (!ins.meta || !ins.meta.changes) return json({ ok: true, already: true, autoHidden: false }, 200, h);
 
         // 不同举报人达到 3 人（未处理）→ 自动隐藏，等管理员确认
+        // 只统计已绑定邮箱且注册满 24 小时的账号，避免批量小号举报把正常内容刷隐藏；管理员仍可随时手动隐藏
+        const eligibleBefore = new Date(Date.now() - 24 * 3600000).toISOString();
         const pendingRow = await env.DB.prepare(
-          'SELECT COUNT(DISTINCT reporter) AS c FROM reports WHERE target_type = ? AND target_id = ? AND handled = 0'
-        ).bind(targetType, targetId).first();
+          `SELECT COUNT(DISTINCT rp.reporter) AS c FROM reports rp JOIN users u ON ('u' || u.id) = rp.reporter
+           WHERE rp.target_type = ? AND rp.target_id = ? AND rp.handled = 0
+             AND u.email_verified_at IS NOT NULL AND u.email_verified_at <> ''
+             AND u.created_at <= ?`
+        ).bind(targetType, targetId, eligibleBefore).first();
         let autoHidden = false;
         if (pendingRow && pendingRow.c >= 3) {
           const upd = targetType === 'thread'
@@ -614,11 +608,7 @@ const api = {
         if (user.device_lock) {
           const allowed = await env.DB.prepare('SELECT device_id FROM allowed_devices WHERE user_id = ?').bind(user.id).all();
           const ids = (allowed.results || []).map(function (r) { return r.device_id; });
-          if (ids.length === 0) {
-            // 第一次开启设备锁后的首次登录：自动把当前设备设为已授权
-            await env.DB.prepare('INSERT OR IGNORE INTO allowed_devices (user_id, device_id, label, added_at) VALUES (?, ?, ?, ?)')
-              .bind(user.id, dev.id, dev.label, now).run();
-          } else if (ids.indexOf(dev.id) === -1) {
+          if (ids.length === 0 || ids.indexOf(dev.id) === -1) {
             await recordLogin(env, user.id, dev, iph, 0, now, cip);
             return json({ error: '该账号已开启设备锁，当前设备未授权（设备编号 ' + dev.id.slice(0, 8) + '…）。请在已授权的设备上登录，到「个人中心 → 登录设备」或联系管理员授权这台设备。' }, 403, h);
           }
@@ -634,9 +624,16 @@ const api = {
         const email = normEmail(body.email);
         if (!email) return json({ error: '邮箱格式不对，请检查一下' }, 400, h);
         const target = await env.DB.prepare('SELECT id, username FROM users WHERE email = ? AND email_verified_at IS NOT NULL').bind(email).first();
-        if (!target) return json({ error: '这个邮箱还没有绑定账号。请先用账号密码登录，到「个人中心 → 邮箱绑定」绑定后再用邮箱登录' }, 404, h);
         const rate = await emailSendRate(env, email, 'login', cip);
         if (rate) return json({ error: rate.error }, rate.status, h);
+        // 未绑定的邮箱也记一条占位记录并返回同样的成功响应，让频率限制和响应一致，避免被用来枚举邮箱
+        if (!target) {
+          try {
+            await env.DB.prepare("INSERT INTO email_codes (email, purpose, user_id, code_hash, attempts, ip, created_at, expires_at) VALUES (?, 'login', NULL, '', 0, ?, ?, ?)")
+              .bind(email, cip, now, now).run();
+          } catch (e) {}
+          return json({ ok: true, email: maskEmail(email), cooldown: 60, expireMinutes: 10 }, 200, h);
+        }
         const code = genEmailCode();
         const exp = new Date(Date.now() + 10 * 60000).toISOString();
         const ch = await emailCodeHash(email, code, exp);
@@ -657,10 +654,11 @@ const api = {
         if (!email) return json({ error: '邮箱格式不对，请检查一下' }, 400, h);
         if (!/^\d{6}$/.test(code)) return json({ error: '请输入 6 位数字验证码' }, 400, h);
         const user = await env.DB.prepare('SELECT id, username, nickname, role, title, avatar, bio, device_lock, COALESCE(points, 0) AS points, COALESCE(pet, \'xiaohei\') AS pet, COALESCE(skin, \'\') AS skin, email, email_verified_at, created_at FROM users WHERE email = ? AND email_verified_at IS NOT NULL').bind(email).first();
-        if (!user) return json({ error: '这个邮箱还没有绑定账号' }, 404, h);
         const row = await env.DB.prepare("SELECT id, user_id, code_hash, attempts, expires_at FROM email_codes WHERE email = ? AND purpose = 'login' AND used_at IS NULL ORDER BY id DESC LIMIT 1").bind(email).first();
+        // 账号不存在、验证码不存在或验证码不对统一返回同一句提示，避免枚举邮箱
+        if (!user) return json({ error: '邮箱或验证码不正确，请重新获取验证码后再试' }, 400, h);
         const vr = await checkEmailCode(env, row, email, code, now);
-        if (!vr.ok) return json({ error: vr.error }, vr.status, h);
+        if (!vr.ok) return json({ error: '邮箱或验证码不正确，请重新获取验证码后再试' }, 400, h);
         const up = await env.DB.prepare('UPDATE email_codes SET used_at = ? WHERE id = ? AND used_at IS NULL').bind(now, row.id).run();
         if (!up.meta || !up.meta.changes) return json({ error: '验证码已失效，请重新获取' }, 400, h);
 
@@ -668,10 +666,7 @@ const api = {
         if (user.device_lock) {
           const allowed = await env.DB.prepare('SELECT device_id FROM allowed_devices WHERE user_id = ?').bind(user.id).all();
           const ids = (allowed.results || []).map(function (r) { return r.device_id; });
-          if (ids.length === 0) {
-            await env.DB.prepare('INSERT OR IGNORE INTO allowed_devices (user_id, device_id, label, added_at) VALUES (?, ?, ?, ?)')
-              .bind(user.id, dev.id, dev.label, now).run();
-          } else if (ids.indexOf(dev.id) === -1) {
+          if (ids.length === 0 || ids.indexOf(dev.id) === -1) {
             await recordLogin(env, user.id, dev, iph, 0, now, cip);
             return json({ error: '该账号已开启设备锁，当前设备未授权（设备编号 ' + dev.id.slice(0, 8) + '…）。请在已授权的设备上登录，到「个人中心 → 登录设备」或联系管理员授权这台设备。' }, 403, h);
           }
@@ -707,15 +702,16 @@ const api = {
         if (!email) return json({ error: '邮箱格式不对，请检查一下（例如 123456@qq.com）' }, 400, h);
         const ur = await env.DB.prepare('SELECT email, email_verified_at FROM users WHERE id = ?').bind(user.id).first();
         if (ur && ur.email === email && ur.email_verified_at) return json({ error: '你已经绑定了这个邮箱，不需要重复绑定' }, 400, h);
-        const other = await env.DB.prepare('SELECT id FROM users WHERE email = ? AND id <> ?').bind(email, user.id).first();
-        if (other) return json({ error: '这个邮箱已经绑定了其他账号，请换一个邮箱' }, 409, h);
         const rate = await emailSendRate(env, email, 'bind', cip);
         if (rate) return json({ error: rate.error }, rate.status, h);
+        const other = await env.DB.prepare('SELECT id FROM users WHERE email = ? AND id <> ?').bind(email, user.id).first();
         const code = genEmailCode();
         const exp = new Date(Date.now() + 10 * 60000).toISOString();
         const ch = await emailCodeHash(email, code, exp);
         const ins = await env.DB.prepare("INSERT INTO email_codes (email, purpose, user_id, code_hash, attempts, ip, created_at, expires_at) VALUES (?, 'bind', ?, ?, 0, ?, ?, ?)")
           .bind(email, user.id, ch, cip, now, exp).run();
+        // 已被其他账号绑定的邮箱：照样记录验证码、返回同样的成功响应但不发信，避免借绑定接口探测邮箱是否被占用
+        if (other) return json({ ok: true, email: maskEmail(email), cooldown: 60, expireMinutes: 10 }, 200, h);
         const sent = await sendEmailCode(env, email, code, 'bind');
         if (!sent.ok) {
           try { await env.DB.prepare('DELETE FROM email_codes WHERE id = ?').bind(ins.meta.last_row_id).run(); } catch (e) {}
@@ -732,14 +728,13 @@ const api = {
         const code = String(body.code == null ? '' : body.code).trim();
         if (!email) return json({ error: '邮箱格式不对，请检查一下' }, 400, h);
         if (!/^\d{6}$/.test(code)) return json({ error: '请输入 6 位数字验证码' }, 400, h);
-        const other = await env.DB.prepare('SELECT id FROM users WHERE email = ? AND id <> ?').bind(email, user.id).first();
-        if (other) return json({ error: '这个邮箱已经绑定了其他账号，请换一个邮箱' }, 409, h);
         const row = await env.DB.prepare("SELECT id, user_id, code_hash, attempts, expires_at FROM email_codes WHERE email = ? AND purpose = 'bind' AND user_id = ? AND used_at IS NULL ORDER BY id DESC LIMIT 1").bind(email, user.id).first();
         const vr = await checkEmailCode(env, row, email, code, now);
         if (!vr.ok) return json({ error: vr.error }, vr.status, h);
         const up = await env.DB.prepare('UPDATE email_codes SET used_at = ? WHERE id = ? AND used_at IS NULL').bind(now, row.id).run();
         if (!up.meta || !up.meta.changes) return json({ error: '验证码已失效，请重新获取' }, 400, h);
-        await env.DB.prepare('UPDATE users SET email = ?, email_verified_at = ? WHERE id = ?').bind(email, now, user.id).run();
+        const upd = await env.DB.prepare('UPDATE users SET email = ?, email_verified_at = ? WHERE id = ? AND NOT EXISTS (SELECT 1 FROM users u2 WHERE u2.email = ? AND u2.id <> ?)').bind(email, now, user.id, email, user.id).run();
+        if (!upd.meta || !upd.meta.changes) return json({ error: '验证码已失效或该邮箱暂不可用，请重新获取验证码' }, 400, h);
         await logSecurity(request, env, 'email_bind', 'user#' + user.id + ' -> ' + maskEmail(email));
         return json({ ok: true, email: email, email_verified_at: now }, 200, h);
       }
@@ -905,12 +900,10 @@ const api = {
         const en = Number(body.enabled) ? 1 : 0;
         await env.DB.prepare('UPDATE users SET device_lock = ? WHERE id = ?').bind(en, user.id).run();
         if (en) {
-          const cnt = await env.DB.prepare('SELECT COUNT(*) AS c FROM allowed_devices WHERE user_id = ?').bind(user.id).first();
-          if (!cnt || !cnt.c) {
-            const dev = getDevice(request, iph);
-            await env.DB.prepare('INSERT OR IGNORE INTO allowed_devices (user_id, device_id, label, added_at) VALUES (?, ?, ?, ?)')
-              .bind(user.id, dev.id, dev.label, now).run();
-          }
+          // 开启设备锁时始终把当前设备加入授权列表（避免在 B 设备重新开启时 B 设备反被锁在外面）
+          const dev = getDevice(request, iph);
+          await env.DB.prepare('INSERT OR IGNORE INTO allowed_devices (user_id, device_id, label, added_at) VALUES (?, ?, ?, ?)')
+            .bind(user.id, dev.id, dev.label, now).run();
         }
         return json({ ok: true, device_lock: en }, 200, h);
       }
@@ -932,6 +925,8 @@ const api = {
         if (!user) return json({ error: '请先登录' }, 401, h);
         const body = await readJson(request);
         const did = clean(body.deviceId).slice(0, 64);
+        const curDev = getDevice(request, iph);
+        if (user.device_lock && did === curDev.id) return json({ error: '不能移除当前正在使用的设备授权，请换一台设备登录后再移除' }, 400, h);
         await env.DB.prepare('DELETE FROM allowed_devices WHERE user_id = ? AND device_id = ?').bind(user.id, did).run();
         return json({ ok: true }, 200, h);
       }
@@ -948,6 +943,7 @@ const api = {
         const exist = await env.DB.prepare('SELECT 1 AS x FROM follows WHERE follower_id = ? AND following_id = ?').bind(user.id, uid).first();
         if (exist) await env.DB.prepare('DELETE FROM follows WHERE follower_id = ? AND following_id = ?').bind(user.id, uid).run();
         else {
+          if (await isBlockedBetween(env, user.id, uid)) return json({ error: '无法关注该用户' }, 403, h);
           await env.DB.prepare('INSERT OR IGNORE INTO follows (follower_id, following_id, created_at) VALUES (?, ?, ?)').bind(user.id, uid, now).run();
           try {
             const dn = user.nickname || user.username;
@@ -1002,11 +998,13 @@ const api = {
         const rows = await env.DB.prepare(
           'SELECT id, from_id, to_id, content, read_at, created_at FROM messages WHERE from_id = ? OR to_id = ? ORDER BY id DESC LIMIT 400'
         ).bind(user.id, user.id).all();
-        const blockedByMe = await getBlockedIds(env, user.id);
+        const blockRows = await env.DB.prepare('SELECT blocker_id, blocked_id FROM blocks WHERE blocker_id = ? OR blocked_id = ?').bind(user.id, user.id).all();
+        const blockedEither = {};
+        (blockRows.results || []).forEach(function (b) { blockedEither[b.blocker_id === user.id ? b.blocked_id : b.blocker_id] = 1; });
         const map = {};
         for (const msg of (rows.results || [])) {
           const other = msg.from_id === user.id ? msg.to_id : msg.from_id;
-          if (blockedByMe.indexOf(other) !== -1) continue;
+          if (blockedEither[other]) continue;
           if (!map[other]) {
             if (!(await isMutualFollow(env, user.id, other))) continue;
             map[other] = { user_id: other, last_text: msg.content, last_at: msg.created_at, last_from_me: msg.from_id === user.id, unread: 0 };
@@ -1118,21 +1116,36 @@ const api = {
         const user = await getAuthUser(request, env);
         if (!user) return json({ error: '请先登录' }, 401, h);
         const filter = clean(url.searchParams.get('filter'));
+        // 匿名回复：通知里不暴露真实发件人（历史数据也按 replies.anonymous 兜底隐藏）；拉黑关系双方的通知互相隐藏
+        const notifSelect =
+          `SELECT n.id, n.type,
+                  CASE WHEN n.type = 'reply' AND (COALESCE(rr.anonymous, 0) = 1 OR n.text LIKE '匿名同学 %') THEN NULL ELSE n.from_user_id END AS from_user_id,
+                  n.thread_id, n.reply_id, n.gift_id, n.text, n.read_at, n.created_at,
+                  CASE WHEN n.type = 'reply' AND (COALESCE(rr.anonymous, 0) = 1 OR n.text LIKE '匿名同学 %') THEN '' ELSE COALESCE(u.username, '') END AS from_username,
+                  CASE WHEN n.type = 'reply' AND (COALESCE(rr.anonymous, 0) = 1 OR n.text LIKE '匿名同学 %') THEN '' ELSE COALESCE(u.nickname, '') END AS from_nickname,
+                  CASE WHEN n.type = 'reply' AND (COALESCE(rr.anonymous, 0) = 1 OR n.text LIKE '匿名同学 %') THEN '' ELSE COALESCE(u.avatar, '') END AS from_avatar
+           FROM notifications n
+           LEFT JOIN users u ON u.id = n.from_user_id
+           LEFT JOIN replies rr ON rr.id = n.reply_id`;
+        const notifBlockCond =
+          `(n.from_user_id IS NULL OR NOT EXISTS (
+             SELECT 1 FROM blocks b
+             WHERE (b.blocker_id = ? AND b.blocked_id = n.from_user_id)
+                OR (b.blocker_id = n.from_user_id AND b.blocked_id = ?)
+           ))`;
         let rows;
         if (filter === 'reply' || filter === 'message' || filter === 'system' || filter === 'gift') {
           rows = await env.DB.prepare(
-            `SELECT n.id, n.type, n.from_user_id, n.thread_id, n.reply_id, n.gift_id, n.text, n.read_at, n.created_at,
-                    COALESCE(u.username, '') AS from_username, COALESCE(u.nickname, '') AS from_nickname, COALESCE(u.avatar, '') AS from_avatar
-             FROM notifications n LEFT JOIN users u ON u.id = n.from_user_id
-             WHERE n.user_id = ? AND n.type = ? ORDER BY n.id DESC LIMIT 100`
-          ).bind(user.id, filter).all();
+            `${notifSelect}
+             WHERE n.user_id = ? AND n.type = ? AND ${notifBlockCond}
+             ORDER BY n.id DESC LIMIT 100`
+          ).bind(user.id, filter, user.id, user.id).all();
         } else {
           rows = await env.DB.prepare(
-            `SELECT n.id, n.type, n.from_user_id, n.thread_id, n.reply_id, n.gift_id, n.text, n.read_at, n.created_at,
-                    COALESCE(u.username, '') AS from_username, COALESCE(u.nickname, '') AS from_nickname, COALESCE(u.avatar, '') AS from_avatar
-             FROM notifications n LEFT JOIN users u ON u.id = n.from_user_id
-             WHERE n.user_id = ? ORDER BY n.id DESC LIMIT 100`
-          ).bind(user.id).all();
+            `${notifSelect}
+             WHERE n.user_id = ? AND ${notifBlockCond}
+             ORDER BY n.id DESC LIMIT 100`
+          ).bind(user.id, user.id, user.id).all();
         }
         return json({ list: rows.results || [] }, 200, h);
       }
@@ -1148,8 +1161,27 @@ const api = {
       if (request.method === 'GET' && path === '/api/me/inbox/count') {
         const user = await getAuthUser(request, env);
         if (!user) return json({ error: '未登录' }, 401, h);
-        const nr = await env.DB.prepare('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ? AND read_at IS NULL').bind(user.id).first();
-        const mr = await env.DB.prepare('SELECT COUNT(*) AS c FROM messages WHERE to_id = ? AND read_at IS NULL').bind(user.id).first();
+        const nr = await env.DB.prepare(
+          `SELECT COUNT(*) AS c FROM notifications n
+           WHERE n.user_id = ? AND n.read_at IS NULL
+             AND (n.from_user_id IS NULL OR NOT EXISTS (
+               SELECT 1 FROM blocks b
+               WHERE (b.blocker_id = ? AND b.blocked_id = n.from_user_id)
+                  OR (b.blocker_id = n.from_user_id AND b.blocked_id = ?)
+             ))`
+        ).bind(user.id, user.id, user.id).first();
+        // 未读私聊只统计「互关且双方没有拉黑」的会话，与消息页真正会标记已读的条件一致，避免红点永远清不掉
+        const mr = await env.DB.prepare(
+          `SELECT COUNT(*) AS c FROM messages m
+           WHERE m.to_id = ? AND m.read_at IS NULL
+             AND EXISTS (SELECT 1 FROM follows f1 WHERE f1.follower_id = ? AND f1.following_id = m.from_id)
+             AND EXISTS (SELECT 1 FROM follows f2 WHERE f2.follower_id = m.from_id AND f2.following_id = ?)
+             AND NOT EXISTS (
+               SELECT 1 FROM blocks b
+               WHERE (b.blocker_id = ? AND b.blocked_id = m.from_id)
+                  OR (b.blocker_id = m.from_id AND b.blocked_id = ?)
+             )`
+        ).bind(user.id, user.id, user.id, user.id, user.id).first();
         const nn = (nr && nr.c) || 0, mm = (mr && mr.c) || 0;
         return json({ notifications: nn, messages: mm, total: nn + mm }, 200, h);
       }
@@ -1176,12 +1208,17 @@ const api = {
         const own = await env.DB.prepare('SELECT 1 AS x FROM user_items WHERE user_id = ? AND item_id = ?').bind(user.id, item.id).first();
         if (own) return json({ error: '你已经拥有这个了' }, 409, h);
         const price = Math.max(0, parseInt(item.price, 10) || 0);
+        // 先原子占位拥有权，再扣积分；并发重复购买时只有一个请求能插入成功，不会重复扣分
+        const ins = await env.DB.prepare('INSERT OR IGNORE INTO user_items (user_id, item_id, acquired_at) VALUES (?, ?, ?)').bind(user.id, item.id, now).run();
+        if (!ins.meta || !ins.meta.changes) return json({ error: '你已经拥有这个了' }, 409, h);
         if (price > 0) {
           const ded = await env.DB.prepare('UPDATE users SET points = points - ? WHERE id = ? AND points >= ?').bind(price, user.id, price).run();
-          if (!ded.meta || !ded.meta.changes) return json({ error: '积分不够，需要 ' + price + ' 积分' }, 400, h);
+          if (!ded.meta || !ded.meta.changes) {
+            await env.DB.prepare('DELETE FROM user_items WHERE user_id = ? AND item_id = ?').bind(user.id, item.id).run();
+            return json({ error: '积分不够，需要 ' + price + ' 积分' }, 400, h);
+          }
+          await env.DB.prepare('INSERT INTO point_logs (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').bind(user.id, -price, '兑换' + (item.kind === 'pet' ? '宠物' : '皮肤') + '「' + item.name + '」', now).run();
         }
-        await env.DB.prepare('INSERT OR IGNORE INTO user_items (user_id, item_id, acquired_at) VALUES (?, ?, ?)').bind(user.id, item.id, now).run();
-        if (price > 0) await env.DB.prepare('INSERT INTO point_logs (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').bind(user.id, -price, '兑换' + (item.kind === 'pet' ? '宠物' : '皮肤') + '「' + item.name + '」', now).run();
         const ur = await env.DB.prepare('SELECT COALESCE(points, 0) AS points FROM users WHERE id = ?').bind(user.id).first();
         return json({ ok: true, code: item.code, points: (ur && ur.points) || 0 }, 200, h);
       }
@@ -1254,17 +1291,20 @@ const api = {
       if (request.method === 'POST' && path === '/api/me/signin') {
         const user = await getAuthUser(request, env);
         if (!user) return json({ error: '请先登录再签到' }, 401, h);
+        const cfg = await getPointsCfg(env);
         const today = cnDate(0), yest = cnDate(-1);
         const exist = await env.DB.prepare('SELECT 1 AS x FROM signins WHERE user_id = ? AND sign_date = ?').bind(user.id, today).first();
         if (exist) return json({ error: '今天已经签到过了，明天再来～' }, 409, h);
         const last = await env.DB.prepare('SELECT sign_date, streak FROM signins WHERE user_id = ? ORDER BY sign_date DESC LIMIT 1').bind(user.id).first();
         const streak = (last && last.sign_date === yest) ? ((last.streak || 1) + 1) : 1;
-        let reward = POINTS_CFG.signBase + (streak - 1) * POINTS_CFG.signStreakStep;
-        if (POINTS_CFG.signStreakMax > 0) reward = Math.min(POINTS_CFG.signStreakMax, reward);
-        if (POINTS_CFG.signDailyCap > 0) {
-          // 每日获得上限：统计今天（北京时间）已获得的正积分
-          const dayLogs = await env.DB.prepare("SELECT COALESCE(SUM(delta), 0) AS s FROM point_logs WHERE user_id = ? AND delta > 0 AND substr(created_at, 1, 10) = ?").bind(user.id, today).first();
-          const remain = Math.max(0, POINTS_CFG.signDailyCap - ((dayLogs && dayLogs.s) || 0));
+        let reward = cfg.signBase + (streak - 1) * cfg.signStreakStep;
+        if (cfg.signStreakMax > 0) reward = Math.min(cfg.signStreakMax, reward);
+        if (cfg.signDailyCap > 0) {
+          // 每日获得上限：按北京时间当天 0 点～次日 0 点换算成 UTC 时间范围统计（created_at 是 UTC ISO 字符串）
+          const dayStart = new Date(cnDate(0) + 'T00:00:00+08:00').toISOString();
+          const dayEnd = new Date(cnDate(1) + 'T00:00:00+08:00').toISOString();
+          const dayLogs = await env.DB.prepare('SELECT COALESCE(SUM(delta), 0) AS s FROM point_logs WHERE user_id = ? AND delta > 0 AND created_at >= ? AND created_at < ?').bind(user.id, dayStart, dayEnd).first();
+          const remain = Math.max(0, cfg.signDailyCap - ((dayLogs && dayLogs.s) || 0));
           reward = Math.min(reward, remain);
         }
         if (reward < 0) reward = 0;
@@ -1289,31 +1329,44 @@ const api = {
       if (request.method === 'POST' && path === '/api/me/title-request') {
         const user = await getAuthUser(request, env);
         if (!user) return json({ error: '请先登录' }, 401, h);
+        const cfg = await getPointsCfg(env);
         const body = await readJson(request);
         const title = clean(body.title).replace(/\s+/g, '');
-        if (title.length < POINTS_CFG.titleMin || title.length > POINTS_CFG.titleMax) return json({ error: '称号要 ' + POINTS_CFG.titleMin + '～' + POINTS_CFG.titleMax + ' 个字，不能带空格' }, 400, h);
+        if (title.length < cfg.titleMin || title.length > cfg.titleMax) return json({ error: '称号要 ' + cfg.titleMin + '～' + cfg.titleMax + ' 个字，不能带空格' }, 400, h);
         if (!/^[A-Za-z0-9_\u4e00-\u9fa5]+$/.test(title)) return json({ error: '称号只能用中文、字母、数字、下划线' }, 400, h);
         if (/^(无主|管理员|站长|版主|官方|系统|admin|administrator|system)$/i.test(title) || /(管理员|站长|版主|无主)/.test(title)) return json({ error: '这个称号不能用，换一个吧' }, 400, h);
         if (containsLink(title) || findBanned(title, env)) return json({ error: '称号包含不允许的内容' }, 400, h);
         const pend = await env.DB.prepare("SELECT id FROM title_requests WHERE user_id = ? AND status = 'pending' LIMIT 1").bind(user.id).first();
         if (pend) return json({ error: '你已有一个称号申请正在审核中，请等待处理' }, 409, h);
-        if (POINTS_CFG.titleCooldownDays > 0) {
+        if (cfg.titleCooldownDays > 0) {
           const lastReq = await env.DB.prepare('SELECT created_at FROM title_requests WHERE user_id = ? ORDER BY id DESC LIMIT 1').bind(user.id).first();
           if (lastReq && lastReq.created_at) {
-            const nextOk = new Date(lastReq.created_at).getTime() + POINTS_CFG.titleCooldownDays * 86400000;
+            const nextOk = new Date(lastReq.created_at).getTime() + cfg.titleCooldownDays * 86400000;
             if (Date.now() < nextOk) {
               const dt = new Date(nextOk.getTime() + 8 * 3600000).toISOString().slice(0, 16).replace('T', ' ');
-              return json({ error: '两次称号申请需间隔 ' + POINTS_CFG.titleCooldownDays + ' 天，' + dt + '（北京时间）之后才能再次申请' }, 429, h);
+              return json({ error: '两次称号申请需间隔 ' + cfg.titleCooldownDays + ' 天，' + dt + '（北京时间）之后才能再次申请' }, 429, h);
             }
           }
         }
         const ur = await env.DB.prepare('SELECT COALESCE(points, 0) AS points FROM users WHERE id = ?').bind(user.id).first();
         const pts = (ur && ur.points) || 0;
-        if (pts < POINTS_CFG.titleCost) return json({ error: '积分不够，需要 ' + POINTS_CFG.titleCost + ' 积分，你当前有 ' + pts + ' 积分' }, 400, h);
-        const ded = await env.DB.prepare('UPDATE users SET points = points - ? WHERE id = ? AND points >= ?').bind(POINTS_CFG.titleCost, user.id, POINTS_CFG.titleCost).run();
-        if (!ded.meta || !ded.meta.changes) return json({ error: '积分不够' }, 400, h);
-        await env.DB.prepare('INSERT INTO title_requests (user_id, title, cost, status, created_at) VALUES (?, ?, ?, ?, ?)').bind(user.id, title, POINTS_CFG.titleCost, 'pending', now).run();
-        await env.DB.prepare('INSERT INTO point_logs (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').bind(user.id, -POINTS_CFG.titleCost, '申请自定义称号「' + title + '」', now).run();
+        if (pts < cfg.titleCost) return json({ error: '积分不够，需要 ' + cfg.titleCost + ' 积分，你当前有 ' + pts + ' 积分' }, 400, h);
+        // 先占位，再让 id 最小的 pending 申请胜出；避免并发请求同时通过「没有待审申请」检查后重复扣分
+        const ins = await env.DB.prepare("INSERT INTO title_requests (user_id, title, cost, status, created_at) VALUES (?, ?, ?, 'pending', ?)").bind(user.id, title, cfg.titleCost, now).run();
+        const reqId = ins.meta.last_row_id;
+        const firstPending = await env.DB.prepare("SELECT id FROM title_requests WHERE user_id = ? AND status = 'pending' ORDER BY id ASC LIMIT 1").bind(user.id).first();
+        if (!firstPending || firstPending.id !== reqId) {
+          await env.DB.prepare('DELETE FROM title_requests WHERE id = ?').bind(reqId).run();
+          return json({ error: '你已有一个称号申请正在审核中，请等待处理' }, 409, h);
+        }
+        if (cfg.titleCost > 0) {
+          const ded = await env.DB.prepare('UPDATE users SET points = points - ? WHERE id = ? AND points >= ?').bind(cfg.titleCost, user.id, cfg.titleCost).run();
+          if (!ded.meta || !ded.meta.changes) {
+            await env.DB.prepare('DELETE FROM title_requests WHERE id = ?').bind(reqId).run();
+            return json({ error: '积分不够，需要 ' + cfg.titleCost + ' 积分' }, 400, h);
+          }
+          await env.DB.prepare('INSERT INTO point_logs (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').bind(user.id, -cfg.titleCost, '申请自定义称号「' + title + '」', now).run();
+        }
         return json({ ok: true, message: '已提交称号申请，等待管理员审核' }, 200, h);
       }
 
@@ -1452,7 +1505,11 @@ const api = {
         const body = await readJson(request);
         const status = clean(body.status);
         if (!['visible', 'hidden', 'deleted'].includes(status)) return json({ error: '状态不对' }, 400, h);
+        const prev = await env.DB.prepare('SELECT status FROM replies WHERE id = ?').bind(id).first();
+        if (!prev) return json({ error: '回复不存在' }, 404, h);
         await env.DB.prepare('UPDATE replies SET status = ? WHERE id = ?').bind(status, id).run();
+        // 待审核回复通过后，再补发回复通知
+        if (status === 'visible' && prev.status === 'pending') await notifyReply(env, id);
         await logSecurity(request, env, 'reply_status', 'reply#' + id + ' -> ' + status);
         return json({ ok: true }, 200, h);
       }
@@ -1680,7 +1737,8 @@ const api = {
         const up = await env.DB.prepare("UPDATE title_requests SET status = 'rejected', reason = ?, handled_at = ?, handled_by = ? WHERE id = ? AND status = 'pending'")
           .bind(reason, now, (me && me.id) || null, id).run();
         if (!up.meta || !up.meta.changes) return json({ error: '该申请已处理过了' }, 400, h);
-        if (POINTS_CFG.titleRefundOnReject) {
+        const cfg = await getPointsCfg(env);
+        if (cfg.titleRefundOnReject) {
           await env.DB.prepare('UPDATE users SET points = COALESCE(points, 0) + ? WHERE id = ?').bind(reqRow.cost || 0, reqRow.user_id).run();
           await env.DB.prepare('INSERT INTO point_logs (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').bind(reqRow.user_id, reqRow.cost || 0, '称号申请被驳回退款（' + reason + '）', now).run();
         }
@@ -1740,7 +1798,7 @@ const api = {
         return json({ ok: true, removed: removed }, 200, h);
       }
 
-      // 彻底注销账号：永久删除账号及其帖子/回复/图片/投票/点赞/举报/设备/登录记录（必须同时提供管理员密钥 + 输入确认词）
+      // 彻底注销账号：永久删除账号及其积分/投票/举报/邮箱验证码/设备/登录记录等；帖子改为隐藏、回复匿名保留（必须同时提供管理员密钥 + 输入确认词）
       let pum = path.match(/^\/api\/admin\/user\/(\d+)\/purge$/);
       if (request.method === 'POST' && pum) {
         const uid = parseInt(pum[1], 10);
@@ -1749,7 +1807,7 @@ const api = {
         if (!env.ADMIN_TOKEN) return json({ error: '管理员口令未配置' }, 503, h);
         if (!adminKey || !safeEqual(adminKey, env.ADMIN_TOKEN)) return json({ error: '管理员密钥不对' }, 403, h);
         if (clean(body.confirm) !== '彻底注销') return json({ error: '需要输入「彻底注销」确认' }, 400, h);
-        const target = await env.DB.prepare('SELECT id, username, role FROM users WHERE id = ?').bind(uid).first();
+        const target = await env.DB.prepare('SELECT id, username, role, email FROM users WHERE id = ?').bind(uid).first();
         if (!target) return json({ error: '账号不存在' }, 404, h);
         const me = await getAuthUser(request, env);
         if (me && me.id === uid) return json({ error: '不能彻底注销当前登录的账号，请换一个管理员账号操作' }, 400, h);
@@ -1767,6 +1825,9 @@ const api = {
         await env.DB.prepare('DELETE FROM messages WHERE from_id = ? OR to_id = ?').bind(uid, uid).run();
         await env.DB.prepare('DELETE FROM chat_consents WHERE user_a = ? OR user_b = ?').bind(uid, uid).run();
         await env.DB.prepare('DELETE FROM notifications WHERE user_id = ? OR from_user_id = ?').bind(uid, uid).run();
+        await env.DB.prepare('DELETE FROM email_codes WHERE user_id = ? OR email = ?').bind(uid, target.email || '').run();
+        await env.DB.prepare('DELETE FROM poll_votes WHERE user_id = ?').bind(uid).run();
+        await env.DB.prepare("DELETE FROM reports WHERE reporter = ?").bind('u' + uid).run();
         await env.DB.prepare('DELETE FROM gift_packs WHERE user_id = ? OR used_by = ?').bind(uid, uid).run();
         await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(uid).run();
         await env.DB.prepare('DELETE FROM devices WHERE user_id = ?').bind(uid).run();
@@ -1810,9 +1871,12 @@ const api = {
         if (role === 'user' && me && me.id === uid) return json({ error: '不能取消自己的管理员身份' }, 400, h);
         await env.DB.prepare('UPDATE users SET role = ? WHERE id = ?').bind(role, uid).run();
         if (role === 'user') await env.DB.prepare("UPDATE users SET title = '' WHERE id = ?").bind(uid).run();
-        if (role === 'admin' && target.role !== 'admin' && POINTS_CFG.adminPoints > 0) {
-          await env.DB.prepare('UPDATE users SET points = COALESCE(points, 0) + ? WHERE id = ?').bind(POINTS_CFG.adminPoints, uid).run();
-          await env.DB.prepare('INSERT INTO point_logs (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').bind(uid, POINTS_CFG.adminPoints, '管理员初始积分', now).run();
+        if (role === 'admin' && target.role !== 'admin') {
+          const cfg = await getPointsCfg(env);
+          if (cfg.adminPoints > 0) {
+            await env.DB.prepare('UPDATE users SET points = COALESCE(points, 0) + ? WHERE id = ?').bind(cfg.adminPoints, uid).run();
+            await env.DB.prepare('INSERT INTO point_logs (user_id, delta, reason, created_at) VALUES (?, ?, ?, ?)').bind(uid, cfg.adminPoints, '管理员初始积分', now).run();
+          }
         }
         await logSecurity(request, env, 'user_role', 'user#' + uid + ' -> ' + role);
         return json({ ok: true }, 200, h);
@@ -1907,13 +1971,11 @@ const api = {
         if (!target) return json({ error: '账号不存在' }, 404, h);
         await env.DB.prepare('UPDATE users SET device_lock = ? WHERE id = ?').bind(en, uid).run();
         if (en) {
-          const cnt = await env.DB.prepare('SELECT COUNT(*) AS c FROM allowed_devices WHERE user_id = ?').bind(uid).first();
-          if (!cnt || !cnt.c) {
-            const lastDev = await env.DB.prepare('SELECT device_id, label FROM devices WHERE user_id = ? ORDER BY last_seen DESC LIMIT 1').bind(uid).first();
-            if (lastDev) {
-              await env.DB.prepare('INSERT OR IGNORE INTO allowed_devices (user_id, device_id, label, added_at) VALUES (?, ?, ?, ?)')
-                .bind(uid, lastDev.device_id, lastDev.label || '未知设备', now).run();
-            }
+          // 开启设备锁时始终补上该账号最近登录的设备，避免授权列表非空但全是旧设备时把用户锁在外面
+          const lastDev = await env.DB.prepare('SELECT device_id, label FROM devices WHERE user_id = ? ORDER BY last_seen DESC LIMIT 1').bind(uid).first();
+          if (lastDev) {
+            await env.DB.prepare('INSERT OR IGNORE INTO allowed_devices (user_id, device_id, label, added_at) VALUES (?, ?, ?, ?)')
+              .bind(uid, lastDev.device_id, lastDev.label || '未知设备', now).run();
           }
         }
         return json({ ok: true, device_lock: en }, 200, h);
@@ -2012,6 +2074,7 @@ const api = {
 
       return json({ error: '接口不存在' }, 404, h);
     } catch (e) {
+      if (e && e.statusCode) return json({ error: e.message }, e.statusCode, h);
       return json({ error: '服务器开小差了：' + (e && e.message ? e.message : String(e)) }, 500, h);
     }
   }
@@ -2042,9 +2105,14 @@ function json(data, status, headers) {
 }
 
 async function readJson(request) {
+  let text = '';
+  try { text = await request.text(); } catch (e) { return {}; }
+  if (text.length > 9500000) {
+    const err = new Error('提交内容太大了（图片总大小不能超过约 9MB）');
+    err.statusCode = 413;
+    throw err;
+  }
   try {
-    const text = await request.text();
-    if (text.length > 9500000) return {};
     const data = JSON.parse(text);
     return data && typeof data === 'object' ? data : {};
   } catch (e) {
@@ -2175,6 +2243,47 @@ async function getBlockedIds(env, userId) {
   } catch (e) { return []; }
 }
 
+// 双方任意一方拉黑对方都算有拉黑关系（用于禁止回复、关注、通知等互动）
+async function isBlockedBetween(env, a, b) {
+  try {
+    const r = await env.DB.prepare(
+      'SELECT 1 AS x FROM blocks WHERE (blocker_id = ? AND blocked_id = ?) OR (blocker_id = ? AND blocked_id = ?) LIMIT 1'
+    ).bind(a, b, b, a).first();
+    return !!r;
+  } catch (e) { return false; }
+}
+
+// 给被回复的楼主 / 被回复者发通知（匿名回复不写入真实 from_user_id；待审核回复通过后再调用）
+async function notifyReply(env, replyId) {
+  try {
+    const rep = await env.DB.prepare('SELECT id, thread_id, content, user_id, COALESCE(anonymous, 0) AS anonymous, reply_to, status FROM replies WHERE id = ?').bind(replyId).first();
+    if (!rep || rep.status !== 'visible' || !rep.user_id) return;
+    const th = await env.DB.prepare('SELECT id, user_id, title, status FROM threads WHERE id = ?').bind(rep.thread_id).first();
+    if (!th || th.status !== 'visible') return;
+    const sender = await env.DB.prepare('SELECT id, username, nickname FROM users WHERE id = ?').bind(rep.user_id).first();
+    if (!sender) return;
+    const anonymous = !!rep.anonymous;
+    const dn = anonymous ? '匿名同学' : (sender.nickname || sender.username);
+    const fromId = anonymous ? null : sender.id;
+    const snip = String(rep.content || '（图片）').replace(/\s+/g, ' ').slice(0, 40);
+    if (th.user_id && th.user_id !== sender.id && !(await isBlockedBetween(env, sender.id, th.user_id))) {
+      await addNotification(env, th.user_id, 'reply', {
+        from_user_id: fromId, thread_id: rep.thread_id, reply_id: rep.id,
+        text: dn + ' 回复了你的帖子《' + String(th.title || '').slice(0, 28) + '》：' + snip
+      });
+    }
+    if (rep.reply_to) {
+      const rt = await env.DB.prepare('SELECT id, user_id FROM replies WHERE id = ?').bind(rep.reply_to).first();
+      if (rt && rt.user_id && rt.user_id !== sender.id && rt.user_id !== th.user_id && !(await isBlockedBetween(env, sender.id, rt.user_id))) {
+        await addNotification(env, rt.user_id, 'reply', {
+          from_user_id: fromId, thread_id: rep.thread_id, reply_id: rep.id,
+          text: dn + ' 回复了你的回复：' + snip
+        });
+      }
+    }
+  } catch (e) {}
+}
+
 // 写入一条信箱通知（失败不影响主流程）
 async function addNotification(env, userId, type, opts) {
   try {
@@ -2255,6 +2364,42 @@ function randomHex(n) {
   return bytesToHex(a);
 }
 
+// 5×7 点阵字库（只含验证码用到的字符），用于把字符画成 path，SVG 里不出现明文字符
+const CAPTCHA_FONT = {
+  A: ['01110', '10001', '10001', '11111', '10001', '10001', '10001'],
+  B: ['11110', '10001', '10001', '11110', '10001', '10001', '11110'],
+  C: ['01110', '10001', '10000', '10000', '10000', '10001', '01110'],
+  D: ['11110', '10001', '10001', '10001', '10001', '10001', '11110'],
+  E: ['11111', '10000', '10000', '11110', '10000', '10000', '11111'],
+  F: ['11111', '10000', '10000', '11110', '10000', '10000', '10000'],
+  G: ['01110', '10001', '10000', '10111', '10001', '10001', '01111'],
+  H: ['10001', '10001', '10001', '11111', '10001', '10001', '10001'],
+  J: ['00111', '00010', '00010', '00010', '00010', '10010', '01100'],
+  K: ['10001', '10010', '10100', '11000', '10100', '10010', '10001'],
+  L: ['10000', '10000', '10000', '10000', '10000', '10000', '11111'],
+  M: ['10001', '11011', '10101', '10101', '10001', '10001', '10001'],
+  N: ['10001', '11001', '10101', '10011', '10001', '10001', '10001'],
+  P: ['11110', '10001', '10001', '11110', '10000', '10000', '10000'],
+  Q: ['01110', '10001', '10001', '10001', '10101', '10010', '01101'],
+  R: ['11110', '10001', '10001', '11110', '10100', '10010', '10001'],
+  S: ['01111', '10000', '10000', '01110', '00001', '00001', '11110'],
+  T: ['11111', '00100', '00100', '00100', '00100', '00100', '00100'],
+  U: ['10001', '10001', '10001', '10001', '10001', '10001', '01110'],
+  V: ['10001', '10001', '10001', '10001', '10001', '01010', '00100'],
+  W: ['10001', '10001', '10001', '10101', '10101', '11011', '10001'],
+  X: ['10001', '10001', '01010', '00100', '01010', '10001', '10001'],
+  Y: ['10001', '10001', '01010', '00100', '00100', '00100', '00100'],
+  Z: ['11111', '00001', '00010', '00100', '01000', '10000', '11111'],
+  '2': ['01110', '10001', '00001', '00010', '00100', '01000', '11111'],
+  '3': ['11110', '00001', '00001', '01110', '00001', '00001', '11110'],
+  '4': ['00010', '00110', '01010', '10010', '11111', '00010', '00010'],
+  '5': ['11111', '10000', '11110', '00001', '00001', '10001', '01110'],
+  '6': ['00110', '01000', '10000', '11110', '10001', '10001', '01110'],
+  '7': ['11111', '00001', '00010', '00100', '01000', '01000', '01000'],
+  '8': ['01110', '10001', '10001', '01110', '10001', '10001', '01110'],
+  '9': ['01110', '10001', '10001', '01111', '00001', '00010', '01100']
+};
+
 function captchaSvg(code) {
   const colors = ['#8a4b1c', '#1f4e79', '#2f6b3a', '#6b2d5c', '#3a3a3a'];
   const parts = ['<svg xmlns="http://www.w3.org/2000/svg" width="132" height="46" viewBox="0 0 132 46"><rect width="132" height="46" rx="8" fill="#f5f1e6"/>'];
@@ -2263,14 +2408,25 @@ function captchaSvg(code) {
     const x2 = Math.floor(Math.random() * 132), y2 = Math.floor(Math.random() * 46);
     parts.push('<line x1="' + x1 + '" y1="' + y1 + '" x2="' + x2 + '" y2="' + y2 + '" stroke="' + colors[i % colors.length] + '" stroke-width="1.2" opacity="0.45"/>');
   }
+  const scale = 4;
+  for (let i = 0; i < code.length; i++) {
+    const glyph = CAPTCHA_FONT[code[i]] || CAPTCHA_FONT.A;
+    let d = '';
+    for (let r = 0; r < 7; r++) {
+      for (let c = 0; c < 5; c++) {
+        if (glyph[r].charAt(c) === '1') {
+          d += 'M' + (c * scale) + ' ' + (r * scale) + 'h' + scale + 'v' + scale + 'h-' + scale + 'z';
+        }
+      }
+    }
+    const x = 12 + i * 29 + Math.floor(Math.random() * 5) - 2;
+    const y = 9 + Math.floor(Math.random() * 7) - 3;
+    const rot = -20 + Math.floor(Math.random() * 40);
+    const cx = 5 * scale / 2, cy = 7 * scale / 2;
+    parts.push('<path d="' + d + '" fill="' + colors[i % colors.length] + '" transform="translate(' + x + ' ' + y + ') rotate(' + rot + ' ' + cx + ' ' + cy + ')"/>');
+  }
   for (let i = 0; i < 18; i++) {
     parts.push('<circle cx="' + Math.floor(Math.random() * 132) + '" cy="' + Math.floor(Math.random() * 46) + '" r="1.3" fill="' + colors[i % colors.length] + '" opacity="0.4"/>');
-  }
-  for (let i = 0; i < code.length; i++) {
-    const x = 15 + i * 27 + Math.floor(Math.random() * 6);
-    const y = 30 + Math.floor(Math.random() * 7);
-    const rot = -22 + Math.floor(Math.random() * 44);
-    parts.push('<text x="' + x + '" y="' + y + '" font-family="Arial, Helvetica, sans-serif" font-size="26" font-weight="700" fill="' + colors[i % colors.length] + '" transform="rotate(' + rot + ' ' + x + ' ' + y + ')">' + code[i] + '</text>');
   }
   parts.push('</svg>');
   return parts.join('');

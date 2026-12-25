@@ -104,7 +104,7 @@
           list.forEach(function (n) {
             var row = document.createElement('div');
             row.className = 'notif-row' + (n.read_at ? '' : ' unread');
-            var fromName = n.from_nickname || n.from_username || (n.type === 'system' ? '系统' : n.type === 'gift' ? '礼包' : '无主');
+            var fromName = n.from_nickname || n.from_username || (n.type === 'system' ? '系统' : n.type === 'gift' ? '礼包' : n.type === 'reply' ? '匿名同学' : '无主');
             var initial = (fromName || '?').slice(0, 1).toUpperCase();
             var avatar = n.from_avatar
               ? '<span class="avatar has-img notif-avatar"><img src="' + WF.esc(n.from_avatar) + '" alt=""></span>'

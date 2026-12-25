@@ -38,6 +38,25 @@
   </div>
 
   <div class="wrap">
+    <section class="hero" aria-label="晚风仍在">
+      <div class="hero-kicker">// NIGHT WIND STILL HERE · 校园树洞</div>
+      <h1><span data-site-name>晚风仍在</span><span class="cursor" aria-hidden="true"></span></h1>
+      <p class="tagline" data-site-slogan>校园树洞 · 发帖 · 回复 · 分享</p>
+      <div class="hero-tags" aria-hidden="true"><span># 匿名树洞</span><span># 带图分享</span><span># 投票互动</span><span># 公益免费</span></div>
+      <svg class="e-flag" viewBox="0 0 100 80" aria-hidden="true" focusable="false">
+        <rect class="pole" x="4" y="8" width="3" height="68"/>
+        <g class="col c1"><rect class="px" x="11" y="16" width="9" height="7"/><rect class="px" x="11" y="26" width="9" height="7"/><rect class="px" x="11" y="36" width="9" height="7"/><rect class="px" x="11" y="46" width="9" height="7"/></g>
+        <g class="col c2"><rect class="px" x="21" y="46" width="9" height="7"/><rect class="px" x="21" y="56" width="9" height="7"/></g>
+        <g class="col c3"><rect class="px" x="31" y="36" width="9" height="7"/><rect class="px" x="31" y="46" width="9" height="7"/></g>
+        <g class="col c4"><rect class="px" x="41" y="46" width="9" height="7"/><rect class="px" x="41" y="56" width="9" height="7"/></g>
+        <g class="col c5"><rect class="px" x="51" y="16" width="9" height="7"/><rect class="px" x="51" y="26" width="9" height="7"/><rect class="px" x="51" y="36" width="9" height="7"/><rect class="px" x="51" y="46" width="9" height="7"/></g>
+        <g class="col c6"></g>
+        <g class="col c7"><rect class="px px-hot" x="71" y="16" width="9" height="7"/><rect class="px px-hot" x="71" y="26" width="9" height="7"/><rect class="px px-hot" x="71" y="36" width="9" height="7"/><rect class="px px-hot" x="71" y="46" width="9" height="7"/><rect class="px px-hot" x="71" y="56" width="9" height="7"/></g>
+        <g class="col c8"><rect class="px px-hot" x="81" y="16" width="9" height="7"/><rect class="px px-hot" x="81" y="36" width="9" height="7"/></g>
+        <g class="col c9"><rect class="px px-hot" x="91" y="16" width="9" height="7"/></g>
+      </svg>
+    </section>
+
     <div class="notice" data-site-notice hidden></div>
     <div class="demo-banner" id="demoBanner" hidden>🧪 <b>演示模式</b>：数据只存在这个浏览器里，不会上传。部署到 Cloudflare 并填好 <code>apiBase</code> 后会自动切换成线上版。</div>
 
@@ -51,13 +70,25 @@
       <button class="btn primary" id="openCompose">✏️ 发帖</button>
     </div>
 
+    <div class="stamps-label" aria-hidden="true">最新树洞 · LATEST STAMPS</div>
     <div class="thread-list" id="list"></div>
     <div class="loading" id="loading" hidden>加载中…</div>
     <div class="more-wrap"><button class="btn" id="moreBtn" hidden>加载更多</button></div>
 
     <footer>
-      <div>投稿经人工巡查审核，不代表本站立场 · 请文明发言，保护他人隐私</div>
-      <div>© <span id="year"></span> <span data-site-name>晚风仍在</span></div>
+      <div class="colophon-grid">
+        <div>
+          <h4>// 关于本站</h4>
+          <p>投稿经人工巡查审核，不代表本站立场 · 请文明发言，保护他人隐私</p>
+          <p class="colophon-copy">© <span id="year"></span> <span data-site-name>晚风仍在</span> · 公益免费 · 匿名树洞</p>
+        </div>
+        <div>
+          <h4>// 订阅与反馈</h4>
+          <p>RSS 订阅：<a href="/rss.xml">/rss.xml</a></p>
+          <p>使用帮助：<a href="help.html">help.html</a> · 意见反馈：<a href="report.html">report.html</a></p>
+          <p class="colophon-copy">SYS-WF // CAMPUS-111 // 晚风仍在</p>
+        </div>
+      </div>
     </footer>
   </div>
 
@@ -224,7 +255,7 @@
       function applyTags(list) {
         state.tags = list;
         var sel = document.getElementById('fTag');
-        if (sel) sel.innerHTML = list.map(function (tg) { return '<option>' + WF.esc(tg) + '</option>'; }).join('');
+        if (sel) sel.innerHTML = list.filter(function (tg) { return tg !== '投票'; }).map(function (tg) { return '<option>' + WF.esc(tg) + '</option>'; }).join('');
         renderChips();
       }
       var cachedTags = null;

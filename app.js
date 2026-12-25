@@ -118,10 +118,16 @@ window.CONFIG = {
       try {
         var d = await this.api('/api/auth/me');
         try { sessionStorage.setItem('wf_me', JSON.stringify({ t: token, at: Date.now(), d: d })); } catch (e2) {}
-        // 新设备同步：本地还没选过宠物时，用账号里保存的宠物
+        // 新设备同步：本地还没选过宠物/皮肤时，用账号里保存的宠物/皮肤
         try {
           if (d && d.user && d.user.pet && !localStorage.getItem('wf_pet_kind_v1')) localStorage.setItem('wf_pet_kind_v1', d.user.pet);
         } catch (e3) {}
+        try {
+          if (d && d.user && d.user.skin && !localStorage.getItem('wf_theme')) {
+            localStorage.setItem('wf_theme', d.user.skin);
+            document.documentElement.setAttribute('data-theme', d.user.skin);
+          }
+        } catch (e4) {}
         return d;
       } catch (e) {
         if (e.status === 401) { this.clearToken(); return null; }
@@ -342,10 +348,22 @@ window.CONFIG = {
       }
       sync();
       b.addEventListener('click', function () {
-        var dark = document.documentElement.getAttribute('data-theme') === 'dark';
-        if (dark) document.documentElement.removeAttribute('data-theme');
-        else document.documentElement.setAttribute('data-theme', 'dark');
-        try { localStorage.setItem('wf_theme', dark ? 'light' : 'dark'); } catch (e) {}
+        var cur = document.documentElement.getAttribute('data-theme') || 'light';
+        var next;
+        if (cur === 'dark') {
+          // 从夜间切回之前用的皮肤（没有就用默认白天）
+          var prev = 'light';
+          try { prev = localStorage.getItem('wf_theme_prev') || 'light'; } catch (e) {}
+          if (!prev || prev === 'dark') prev = 'light';
+          next = prev;
+        } else {
+          // 进入夜间前记住当前皮肤，再点一次可以切回来
+          try { if (cur && cur !== 'light') localStorage.setItem('wf_theme_prev', cur); } catch (e) {}
+          next = 'dark';
+        }
+        if (next === 'light') document.documentElement.removeAttribute('data-theme');
+        else document.documentElement.setAttribute('data-theme', next);
+        try { localStorage.setItem('wf_theme', next); } catch (e) {}
         sync();
       });
       nav.appendChild(b);

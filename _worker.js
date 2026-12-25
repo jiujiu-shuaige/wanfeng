@@ -59,8 +59,8 @@ function cnDate(offsetDays) {
 
 const PET_KEYS = ['xiaohei', 'cockatiel', 'cat', 'turtle', 'fox', 'shiba', 'fish'];
 const PET_ITEM_CODE = { cockatiel: 'pet_cockatiel', cat: 'pet_cat', turtle: 'pet_turtle', fox: 'pet_fox', shiba: 'pet_shiba', fish: 'pet_fish' };
-const SKIN_KEYS = ['light', 'dark', 'sakura', 'mint', 'sea'];
-const SKIN_ITEM_CODE = { sakura: 'skin_sakura', mint: 'skin_mint', sea: 'skin_sea' };
+const SKIN_KEYS = ['light', 'dark', 'sakura', 'mint', 'sea', 'sunset', 'grape', 'latte', 'forest', 'mono', 'gold'];
+const SKIN_ITEM_CODE = { sakura: 'skin_sakura', mint: 'skin_mint', sea: 'skin_sea', sunset: 'skin_sunset', grape: 'skin_grape', latte: 'skin_latte', forest: 'skin_forest', mono: 'skin_mono', gold: 'skin_gold' };
 
 const DEFAULT_BANNED = [
   '代写作业', '代写', '刷单', '兼职日赚', '博彩', '赌博', '约炮', '裸聊', '色情', '黄片',

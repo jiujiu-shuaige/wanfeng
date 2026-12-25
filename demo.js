@@ -1093,8 +1093,8 @@
       var skU = currentUser(db, opt);
       if (!skU) fail('请先登录', 401);
       var skKey = clean(body.skin);
-      var SKIN_ITEM_MAP = { sakura: 'skin_sakura', mint: 'skin_mint', sea: 'skin_sea' };
-      if (['light', 'dark', 'sakura', 'mint', 'sea'].indexOf(skKey) === -1) fail('没有这个皮肤', 400);
+      var SKIN_ITEM_MAP = { sakura: 'skin_sakura', mint: 'skin_mint', sea: 'skin_sea', sunset: 'skin_sunset', grape: 'skin_grape', latte: 'skin_latte', forest: 'skin_forest', mono: 'skin_mono', gold: 'skin_gold' };
+      if (['light', 'dark', 'sakura', 'mint', 'sea', 'sunset', 'grape', 'latte', 'forest', 'mono', 'gold'].indexOf(skKey) === -1) fail('没有这个皮肤', 400);
       var savedSkin = (skKey === 'light' || skKey === 'dark') ? '' : skKey;
       if (savedSkin) {
         var scode = SKIN_ITEM_MAP[skKey];

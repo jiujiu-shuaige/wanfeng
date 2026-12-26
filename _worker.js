@@ -1546,6 +1546,46 @@ const api = {
         return json({ ok: true, review_mode: v }, 200, h);
       }
 
+      // ----- 积分设置（后台可改签到/称号/新用户等数值，存 settings.points_cfg）-----
+      if (request.method === 'GET' && path === '/api/admin/points-cfg') {
+        const cfg = await getPointsCfg(env);
+        return json({ config: cfg, defaults: POINTS_CFG }, 200, h);
+      }
+      if (request.method === 'POST' && path === '/api/admin/points-cfg') {
+        const body = await readJson(request);
+        if (body.reset) {
+          await env.DB.prepare("DELETE FROM settings WHERE key = 'points_cfg'").run();
+          await logSecurity(request, env, 'points_cfg_reset', 'reset to defaults');
+          const d = await getPointsCfg(env);
+          return json({ ok: true, config: d }, 200, h);
+        }
+        const cur = await getPointsCfg(env);
+        function pi(v, min, max, fallback) {
+          if (v === undefined || v === null || v === '') return fallback;
+          const n = Number(v);
+          if (!isFinite(n)) return fallback;
+          return Math.min(max, Math.max(min, Math.round(n)));
+        }
+        const next = {
+          signBase: pi(body.signBase, 0, 100000, cur.signBase),
+          signStreakStep: pi(body.signStreakStep, 0, 100000, cur.signStreakStep),
+          signStreakMax: pi(body.signStreakMax, 0, 100000, cur.signStreakMax),
+          newUserPoints: pi(body.newUserPoints, 0, 1000000, cur.newUserPoints),
+          signDailyCap: pi(body.signDailyCap, 0, 1000000, cur.signDailyCap),
+          titleCost: pi(body.titleCost, 0, 1000000, cur.titleCost),
+          titleMin: pi(body.titleMin, 1, 20, cur.titleMin),
+          titleMax: pi(body.titleMax, 1, 30, cur.titleMax),
+          titleCooldownDays: pi(body.titleCooldownDays, 0, 3650, cur.titleCooldownDays),
+          titleRefundOnReject: body.titleRefundOnReject === undefined ? cur.titleRefundOnReject : !!body.titleRefundOnReject,
+          adminPoints: pi(body.adminPoints, 0, 10000000, cur.adminPoints),
+          intro: String(body.intro === undefined ? cur.intro : body.intro).trim().slice(0, 100) || POINTS_CFG.intro
+        };
+        if (next.titleMin > next.titleMax) return json({ error: '称号最少字数不能大于最多字数' }, 400, h);
+        await setSetting(env, 'points_cfg', JSON.stringify(next));
+        await logSecurity(request, env, 'points_cfg', 'sign=' + next.signBase + '+' + next.signStreakStep + '/' + next.signStreakMax + ' new=' + next.newUserPoints + ' title=' + next.titleCost + '/' + next.titleCooldownDays + 'd');
+        return json({ ok: true, config: next }, 200, h);
+      }
+
       // ----- 封禁 -----
       if (request.method === 'POST' && path === '/api/admin/ban') {
         const body = await readJson(request);

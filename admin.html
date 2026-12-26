@@ -117,6 +117,33 @@
       </div>
 
       <div class="admin-box collapsed">
+        <h3>🏅 积分设置</h3>
+        <div class="snapshot" style="margin-bottom:8px">修改签到、称号、新用户初始积分等数值，保存后立即生效（新注册用户、之后的签到与称号申请按新规则）。</div>
+        <div class="row">
+          <div><label for="pcSignBase">每日签到基础分</label><input type="number" id="pcSignBase" min="0" max="100000"></div>
+          <div><label for="pcSignStep">连续签到每天多加</label><input type="number" id="pcSignStep" min="0" max="100000"></div>
+          <div><label for="pcSignMax">连续签到单日上限 <span class="opt">（0 = 不封顶）</span></label><input type="number" id="pcSignMax" min="0" max="100000"></div>
+          <div><label for="pcDailyCap">每日获得积分上限 <span class="opt">（0 = 不限制）</span></label><input type="number" id="pcDailyCap" min="0" max="1000000"></div>
+          <div><label for="pcNewUser">新用户注册赠送</label><input type="number" id="pcNewUser" min="0" max="1000000"></div>
+          <div><label for="pcTitleCost">自定义称号价格</label><input type="number" id="pcTitleCost" min="0" max="1000000"></div>
+          <div><label for="pcTitleMin">称号最少字数</label><input type="number" id="pcTitleMin" min="1" max="20"></div>
+          <div><label for="pcTitleMax">称号最多字数</label><input type="number" id="pcTitleMax" min="1" max="30"></div>
+          <div><label for="pcTitleCd">称号申请冷却天数 <span class="opt">（0 = 不限）</span></label><input type="number" id="pcTitleCd" min="0" max="3650"></div>
+          <div><label for="pcAdminPoints">升级管理员赠送积分</label><input type="number" id="pcAdminPoints" min="0" max="10000000"></div>
+        </div>
+        <label for="pcIntro">积分中心介绍文案 <span class="opt">（最多 100 字）</span></label>
+        <input type="text" id="pcIntro" maxlength="100">
+        <label style="display:flex;align-items:center;gap:8px;margin-top:10px;font-family:inherit;font-weight:600"><input type="checkbox" id="pcTitleRefund" style="width:auto;accent-color:var(--brand)"> 称号申请被驳回时退还积分</label>
+        <div class="form-foot">
+          <span class="form-msg" id="pcMsg"></span>
+          <div class="ops">
+            <button type="button" class="btn small" id="pcResetBtn">恢复默认</button>
+            <button type="button" class="btn primary" id="pcSaveBtn">保存积分设置</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="admin-box collapsed">
         <h3>🏅 称号申请审核</h3>
         <div class="snapshot" style="margin-bottom:8px">用户用积分申请的自定义称号，审核通过后立即生效并扣分；驳回会按配置退还积分。</div>
         <div id="titleReqList"><div class="loading" style="padding:10px 0">加载中…</div></div>
@@ -398,6 +425,69 @@
           });
         } catch (e) { if (shopPriceListEl) shopPriceListEl.innerHTML = '<div class="snapshot">' + WF.esc(e.message) + '</div>'; }
       }
+
+      function pcFill(cfg) {
+        cfg = cfg || {};
+        var map = { pcSignBase: 'signBase', pcSignStep: 'signStreakStep', pcSignMax: 'signStreakMax', pcDailyCap: 'signDailyCap', pcNewUser: 'newUserPoints', pcTitleCost: 'titleCost', pcTitleMin: 'titleMin', pcTitleMax: 'titleMax', pcTitleCd: 'titleCooldownDays', pcAdminPoints: 'adminPoints' };
+        Object.keys(map).forEach(function (id) {
+          var el = document.getElementById(id);
+          if (el) el.value = (cfg[map[id]] === undefined || cfg[map[id]] === null) ? '' : cfg[map[id]];
+        });
+        var intro = document.getElementById('pcIntro');
+        if (intro) intro.value = cfg.intro || '';
+        var chk = document.getElementById('pcTitleRefund');
+        if (chk) chk.checked = cfg.titleRefundOnReject !== false;
+      }
+      async function loadPointsCfgAdmin() {
+        try {
+          var d = await adminApi('/api/admin/points-cfg');
+          pcFill(d.config || {});
+        } catch (e) {
+          var m = document.getElementById('pcMsg');
+          if (m) { m.textContent = e.message; m.className = 'form-msg err'; }
+        }
+      }
+      function pcPayload() {
+        var o = {};
+        [['signBase', 'pcSignBase'], ['signStreakStep', 'pcSignStep'], ['signStreakMax', 'pcSignMax'], ['signDailyCap', 'pcDailyCap'], ['newUserPoints', 'pcNewUser'], ['titleCost', 'pcTitleCost'], ['titleMin', 'pcTitleMin'], ['titleMax', 'pcTitleMax'], ['titleCooldownDays', 'pcTitleCd'], ['adminPoints', 'pcAdminPoints']].forEach(function (pair) {
+          var raw = String(document.getElementById(pair[1]).value || '').trim();
+          if (raw === '') return;
+          var v = parseInt(raw, 10);
+          if (!isNaN(v)) o[pair[0]] = v;
+        });
+        o.titleRefundOnReject = !!(document.getElementById('pcTitleRefund') && document.getElementById('pcTitleRefund').checked);
+        o.intro = String(document.getElementById('pcIntro').value || '').trim();
+        return o;
+      }
+      (function bindPointsCfgAdmin() {
+        var save = document.getElementById('pcSaveBtn');
+        if (!save) return;
+        save.addEventListener('click', async function () {
+          var m = document.getElementById('pcMsg');
+          m.textContent = ''; m.className = 'form-msg';
+          var p = pcPayload();
+          if (p.titleMin !== undefined && p.titleMax !== undefined && p.titleMin > p.titleMax) { m.textContent = '称号最少字数不能大于最多字数'; m.className = 'form-msg err'; return; }
+          save.disabled = true;
+          try {
+            var r = await adminApi('/api/admin/points-cfg', 'POST', p);
+            pcFill(r.config || p);
+            m.textContent = '已保存，立即生效'; m.className = 'form-msg ok';
+            alert('积分设置已保存，立即生效');
+          } catch (e) { m.textContent = e.message; m.className = 'form-msg err'; }
+          save.disabled = false;
+        });
+        var reset = document.getElementById('pcResetBtn');
+        if (reset) reset.addEventListener('click', async function () {
+          if (!confirm('确定恢复为默认积分数值吗？')) return;
+          var m = document.getElementById('pcMsg');
+          try {
+            var r = await adminApi('/api/admin/points-cfg', 'POST', { reset: true });
+            pcFill(r.config || {});
+            m.textContent = '已恢复默认'; m.className = 'form-msg ok';
+            alert('已恢复默认积分数值');
+          } catch (e) { m.textContent = e.message; m.className = 'form-msg err'; }
+        });
+      })();
 
       async function loadGiftsAdmin() {
         if (!giftListEl) return;
@@ -792,7 +882,7 @@
       }
 
       async function refreshAll() {
-        await Promise.all([loadSettings(), loadBans(), loadUsers(), loadPolls(), loadTags(), loadConsents(), loadTitleReqs(), loadGiftsAdmin(), loadShopPriceAdmin(), loadComplaints(), loadSecLogs(), loadReports(), loadThreads()]);
+        await Promise.all([loadSettings(), loadBans(), loadUsers(), loadPolls(), loadTags(), loadConsents(), loadTitleReqs(), loadPointsCfgAdmin(), loadGiftsAdmin(), loadShopPriceAdmin(), loadComplaints(), loadSecLogs(), loadReports(), loadThreads()]);
         if (openThreadId) await loadReplies(openThreadId);
       }
 

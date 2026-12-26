@@ -355,7 +355,9 @@
       var nav = document.createElement('nav');
       nav.id = 'wfMobileNav';
       nav.className = 'mobile-nav';
-      nav.innerHTML = '<button type="button" data-nav="home">🏠 首页</button><button type="button" data-nav="inbox">💬 消息<span class="nav-badge mob" id="wfMobBadge" hidden></span></button><button type="button" data-nav="back">← 上一步</button><button type="button" data-nav="me">👤 我的</button>';
+      var here = (location.pathname.split('/').pop() || 'index.html').toLowerCase();
+      function navCls(page) { return here === page ? ' class="active"' : ''; }
+      nav.innerHTML = '<button type="button" data-nav="home"' + navCls('index.html') + '>🏠 首页</button><button type="button" data-nav="inbox"' + navCls('inbox.html') + '>💬 消息<span class="nav-badge mob" id="wfMobBadge" hidden></span></button><button type="button" data-nav="points"' + navCls('points.html') + '>🏅 积分</button><button type="button" data-nav="back">← 上一步</button><button type="button" data-nav="me"' + navCls('me.html') + '>👤 我的</button>';
       document.body.appendChild(nav);
       nav.addEventListener('click', function (e) {
         var b = e.target.closest('button[data-nav]');
@@ -363,6 +365,7 @@
         var k = b.getAttribute('data-nav');
         if (k === 'home') location.href = 'index.html';
         else if (k === 'inbox') location.href = window.WF.getToken() ? 'inbox.html' : 'login.html?next=inbox.html';
+        else if (k === 'points') location.href = window.WF.getToken() ? 'points.html' : 'login.html?next=points.html';
         else if (k === 'me') location.href = window.WF.getToken() ? 'me.html' : 'login.html?next=me.html';
         else { if (history.length > 1) history.back(); else location.href = 'index.html'; }
       });

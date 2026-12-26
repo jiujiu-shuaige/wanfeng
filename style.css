@@ -576,9 +576,10 @@ a.user-link:hover { color: var(--brand); text-decoration: underline; }
 }
 .mobile-nav button {
   flex: 1; border: none; background: transparent; color: #e8f6f7; font-family: var(--f-mono);
-  font-size: 12.5px; padding: 8px 4px; border-radius: 0; cursor: pointer;
+  font-size: 12px; padding: 8px 2px; border-radius: 0; cursor: pointer; white-space: nowrap;
 }
 .mobile-nav button:active { background: rgba(15, 180, 199, .25); }
+.mobile-nav button.active { background: rgba(255, 255, 255, .16); color: #fff; font-weight: 700; }
 @media (max-width: 700px) {
   .mobile-nav { display: flex; }
   body { padding-bottom: 58px; }
